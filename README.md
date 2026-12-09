@@ -20,6 +20,8 @@ A collection of drop-in components that give AI agents persistent memory, safer 
 │  skills/           instructions only (SKILL.md + references)    │
 │    - gfx-perf/               Measured perf work: JS, Canvas2D,  │
 │                              WebGPU                             │
+│    - web-perf/               Pages: style, layout, paint,       │
+│                              loading (HTML, CSS, DOM)           │
 │    - ascii-art-diagrams/     Unicode diagram formatting rules   │
 │    - defensive-development/  Verify-first coding practices      │
 │    - project-structure/      Auto-gen directory structure docs  │
@@ -56,6 +58,7 @@ A collection of drop-in components that give AI agents persistent memory, safer 
   - [CodeIndex](#codeindex)
 - [Skills](#skills)
   - [GFXPerf](#gfxperf)
+  - [WebPerf](#webperf)
   - [Defensive Development](#defensive-development)
   - [ASCII Art Diagrams](#ascii-art-diagrams)
   - [Project Structure](#project-structure)
@@ -204,6 +207,26 @@ A skill for performance work on **graphics code in the browser** — JavaScript 
 **Includes:** `skill/SKILL.md`, `skill/references/` (`javascript.md`, `canvas2d.md`, `webgpu.md`, `measuring.md`), `skill/templates/` (`measure.js`, `findings.md`), `skill/scripts/fetch-specs.sh`, `src/claude-md-snippet.md`, `install.sh`
 
 **Install path:** `~/.claude/skills/gfx-perf/` (or a project's `.claude/skills/gfx-perf/` with `--project`).
+
+
+### WebPerf
+
+> [`skills/web-perf/`](skills/web-perf/)
+
+A skill for performance work on **ordinary web pages** — the HTML, CSS and DOM JavaScript that make the browser style, lay out, paint and load. The sibling of GFXPerf, which keeps per-frame JavaScript loops, Canvas2D, WebGPU and the timing protocol.
+
+- **The frame:** JavaScript → style → layout → paint → composite; a change runs from where it lands to the end, and costs (elements touched) × (work per element)
+- **Style:** never change an inherited custom property, a class or an attribute on a container every frame — Safari restyles every descendant (106 ms → 3 ms per frame on a 3,000-row list); `@property { inherits: false }` and its WebKit caveat
+- **Layout:** read geometry before writing styles, containment, layout in CSS instead of measured in JavaScript
+- **Paint and composite:** animate `transform`/`opacity` only, no full-screen `backdrop-filter`, `will-change` only around an animation
+- **Not rendered when not seen:** virtualized lists, `content-visibility: auto`
+- **Events and tasks:** one update per frame, passive listeners, observers instead of polling, no task over 50 ms, per-frame values outside framework state
+- **Loading:** the main image early and sized, lazy below the fold, deferred scripts, fonts, no layout shift
+- **Measuring:** what to read in Chrome DevTools and Safari Web Inspector recordings, performance APIs, field data
+
+**Includes:** `SKILL.md`, `references/` (`rendering.md`, `dom-and-events.md`, `loading.md`, `measuring.md`), `README.md`
+
+**Install path:** `~/.claude/skills/web-perf/`, linked to the repo (`ln -s "$(pwd)/skills/web-perf" ~/.claude/skills/web-perf`); the global `CLAUDE.md` carries its "Web performance" section.
 
 
 ### Defensive Development
@@ -624,6 +647,9 @@ Or use the [boilerplate](#boilerplate) to get everything set up at once.
 
 | Date       | Change                                                                                      |
 |------------|---------------------------------------------------------------------------------------------|
+| 2026-12-09 | CLAUDE.Global v1.5.2: scripts are Node or Python, never Perl (not even read-only one-liners); backups of anything on an external disk go to a `backups/` folder at that disk's root, never `~/backups` or inside a repo |
+| 2026-12-04 | CLAUDE.Global v1.5.1: dev servers outlive the session — one `scripts/dev-server.sh start|stop|restart|status|log` per project, any stack, started detached in a session of its own (never a session background task), reusing this project's server, with a watcher that stops it after 30 min with no Claude Code session open in the project |
+| 2026-12-04 | CLAUDE.Global v1.5.0: "Agents" section — agents only when asked; you design, the agent executes; every brief carries the user's words, the standing decisions, first steps, context, a definition of done with no escape hatch, verification and constraints; every delivery is certified against the ask and the code before it is relayed. Behavior rule: every ship/deploy is watched to the end |
 | 2026-11-26 | CodeIndex v1.6.2: outside a git repo the index honors `.gitignore` patterns at any depth and nested `.gitignore` files; build/vendor folders (`.next`, `.turbo`, `build`, `out`, `coverage`, `dist`, `node_modules`) are skipped at any depth |
 | 2026-11-25 | CodeIndex v1.6.1: the Stop hook lints in the background and no longer holds up the end of a turn; the problems it finds are handed over at the next turn's end |
 | 2026-11-25 | CodeIndex v1.6.0: `field-leak` looks at every file and lists who reads a leaked field, fields a class hands out on purpose are declared with `@contract-fields`, `shallow-module` counts all of a file's methods, the Stop hook runs only `module-cycle` and `tangle` and raises a problem again only if it grows, `lint --all` / `--json` show everything |
@@ -631,6 +657,7 @@ Or use the [boilerplate](#boilerplate) to get everything set up at once.
 | 2026-11-24 | CodeIndex v1.5.1: `lint` leaves test files out — a test exercising a module's whole interface is not a client, so it no longer raises `shallow-module` (or any other rule) |
 | 2026-11-24 | CodeIndex v1.5.0: `hidden-modules` lint rule — a big file whose functions fall into groups that never call each other (most-called shared helpers set aside first); `field-leak` counts writes and reaching into a field, not plain reads; the landing presents CodeIndex as an opinionated linter too |
 | 2026-11-24 | CodeIndex v1.4.0: `lint` — deep modules, narrow interfaces (`module-cycle`, `tangle`, `field-leak`, `shallow-module`); the session-start hook lints the whole project, and a `Stop` hook runs `lint --new` after a turn that edited files. CLAUDE.Global v1.4.12: `lint` in the CodeIndex commands |
+| 2026-11-18 | Add WebPerf v1.0.0: performance method and rules for web pages (HTML, CSS, DOM JavaScript) — the frame pipeline, style recalculation and inherited custom properties, forced layout, compositing-only animation, content-visibility and virtualization, events and long tasks, loading, Safari traps, measuring in Chrome and Safari. CLAUDE.Global v1.4.13: "Web performance" section |
 | 2026-11-23 | TheSecretary v2.26.1: a `/secretary send` message is shown once — a later session start or `/clear` no longer repeats it |
 | 2026-11-23 | TheSecretary v2.26.0: `/secretary send <project> <message>` leaves a message for another project — shown at its next session start, or delivered to its open sessions |
 | 2026-11-22 | TheSecretary v2.25.1: the `secretary` launcher waits for the next typed prompt instead of restarting while Claude or a background agent is working |
