@@ -4683,27 +4683,43 @@ function cmdSend([project, ...words], cwd) {
     : 'No session open there.\n');
 }
 
-// A background agent reports its end with a task notification carrying its id.
-// One that only yields to its own background work also notifies, and lives on.
-function hasRunningAgent(transcriptPath) {
-  const raw = readFileSync(transcriptPath, 'utf-8');
-  const ended = (agentId) => raw.split(`<task-id>${agentId}</task-id>`).slice(1)
-    .some((after) => !after.slice(0, after.indexOf('</summary>')).includes('is waiting on its own background work'));
-  return raw.split('\n').some((line) => {
-    if (!line.includes('"status":"async_launched"')) return false;
-    const agentId = JSON.parse(line).toolUseResult?.agentId;
-    return Boolean(agentId) && !ended(agentId);
-  });
+// Every background task of the session — agent, shell, monitor, workflow —
+// starts with a tool result naming its id and ends with a task notification
+// carrying it (or a TaskStop of it). Read in order, so an agent revived by
+// SendMessage after its notification counts again. An agent that only yields
+// to its own background work also notifies, and lives on. The api-request
+// copies replay old messages out of order: skipped.
+const TASK_LAUNCH_IDS = (r) => [
+  r.status === 'async_launched' && r.agentId, r.backgroundTaskId, r.taskId, r.revivedAgentId, r.resumedAgentId,
+].filter(Boolean);
+
+function hasRunningTask(transcriptPath) {
+  const running = new Set();
+  for (const line of readFileSync(transcriptPath, 'utf-8').split('\n')) {
+    if (!/task|agent/i.test(line)) continue;
+    let entry;
+    try { entry = JSON.parse(line); } catch { continue; }
+    if (entry.isSidechain || String(entry.type).startsWith('api-request')) continue;
+    const result = entry.toolUseResult;
+    if (result && typeof result === 'object') {
+      for (const id of TASK_LAUNCH_IDS(result)) running.add(id);
+      if (result.task_id) running.delete(result.task_id);
+    }
+    for (const [, id, after] of line.matchAll(/<task-id>([^<]+)<\/task-id>(.*?)(?:<\/summary>|$)/g)) {
+      if (!after.includes('is waiting on its own background work')) running.delete(id);
+    }
+  }
+  return running.size > 0;
 }
 
-// Is Claude in a turn, or an agent of this session still running? Not knowing
-// counts as working: a wrong yes only delays the reopen to the next prompt.
+// Is Claude in a turn, or a background task of this session still running?
+// Not knowing counts as working: a wrong yes only delays the reopen to the next prompt.
 function sessionIsWorking({ session_id, transcript_path }) {
   const record = liveSessionRecord(session_id);
   if (!record) return true;
   const inTurn = ['busy', 'waiting'].includes(record.status) && Date.now() - record.statusUpdatedAt > PROMPT_STATUS_GRACE_MS;
   if (inTurn) return true;
-  try { return hasRunningAgent(transcript_path); } catch { return true; }
+  try { return hasRunningTask(transcript_path); } catch { return true; }
 }
 
 // ═══════════════════ BACKEND SWITCH ═══════════════════
