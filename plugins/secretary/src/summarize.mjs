@@ -21,7 +21,7 @@
  * Reads hook JSON from stdin.
  */
 
-import { readFileSync, existsSync, mkdirSync, writeFileSync, appendFileSync, readdirSync, statSync, unlinkSync, rmSync, openSync, readSync, closeSync, fstatSync, utimesSync } from 'fs';
+import { readFileSync, existsSync, mkdirSync, writeFileSync, appendFileSync, readdirSync, statSync, unlinkSync, rmSync, openSync, readSync, closeSync, fstatSync, utimesSync, realpathSync } from 'fs';
 import { join, basename, dirname } from 'path';
 import { homedir, tmpdir } from 'os';
 import { createHash } from 'crypto';
@@ -205,6 +205,19 @@ function escapeLike(s) {
   return s.replace(/[\\%_]/g, '\\$&');
 }
 
+// Saved items (notes, reminders) belong to the project DATABASE, not to the
+// project tree: projects whose .claude/the-secretary is a symlink to another
+// project's share one database, and with it every saved item. Sessions,
+// handoffs and summaries stay per project tree (projectTreeClause).
+const SAVED_ITEMS = `(src = 'p' OR project_dir = '__global__') AND message_count = 0`;
+
+// Whether the root's .claude/the-secretary is another project's (a symlink).
+function isLinkedDataDir(root) {
+  try {
+    return realpathSync(projectDataDir(root)) !== join(realpathSync(root), PROJECT_DATA_SUBDIR);
+  } catch { return false; }
+}
+
 // ═══════════════════ CACHE (per-project pre-generated summaries) ═══════════════════
 //
 // bullets.md now lives INSIDE the project (<root>/.claude/the-secretary/) so it
@@ -236,7 +249,7 @@ function cacheDirForProject(cwd) {
 function migrateLegacyBullets(cwd) {
   const root = resolveProjectRoot(cwd);
   if (!root) return;
-  const dest = join(projectDataDir(root), BULLETS_FILE);
+  const dest = bulletsFilePath(cwd);
   if (existsSync(dest)) return;
   for (const key of [root, cwd]) {
     const legacy = join(CACHE_DIR, projectFolderName(key), BULLETS_FILE);
@@ -259,8 +272,12 @@ function ensureCacheDir(cwd) {
   return dir;
 }
 
+// A project linked to another one's data dir keeps its own bullets file there,
+// so the two never read or overwrite each other's sessions.
 function bulletsFilePath(cwd) {
-  return join(cacheDirForProject(cwd), BULLETS_FILE);
+  const root = resolveProjectRoot(cwd);
+  const name = root && isLinkedDataDir(root) ? `bullets-${basename(root)}.md` : BULLETS_FILE;
+  return join(cacheDirForProject(cwd), name);
 }
 
 /**
@@ -2150,7 +2167,7 @@ function itemDates(content, remind) {
 function insertItem(db, { content, cwd, sessionId, remindAt = null, expiresAt = null, createdAt = null }) {
   const existing = db.prepare(`
     SELECT summary FROM all_items
-    WHERE (src = 'p' OR project_dir = '__global__') AND message_count = 0
+    WHERE ${SAVED_ITEMS}
   `).all().map(r => r.summary.toLowerCase());
 
   const normalized = content.toLowerCase();
@@ -2170,7 +2187,7 @@ function insertItem(db, { content, cwd, sessionId, remindAt = null, expiresAt = 
 async function actionForget(content, db, cwd, llmAvailable) {
   const entries = db.prepare(`
     SELECT id, src, summary FROM all_items
-    WHERE (src = 'p' OR project_dir = '__global__') AND message_count = 0
+    WHERE ${SAVED_ITEMS}
   `).all();
 
   if (entries.length === 0) return;
@@ -2384,11 +2401,12 @@ async function bootstrapBulletsFromDb(db, cwd) {
   if (!cwd || !db) return false;
   if (existsSync(bulletsFilePath(cwd))) return false;
 
+  const tree = projectTreeClause(resolveProjectRoot(cwd));
   const lastSessionRow = db.prepare(`
     SELECT session_id FROM all_items
-    WHERE src = 'p'
+    WHERE ${tree.clause}
     ORDER BY created_at DESC LIMIT 1
-  `).get();
+  `).get(...tree.params);
   if (!lastSessionRow?.session_id) return false;
 
   const lastSessionId = lastSessionRow.session_id;
@@ -2749,15 +2767,13 @@ async function restore(hookInput) {
 
     const lastSessionId = lastSessionRow?.session_id;
 
-    // Explicit items (message_count = 0) match the whole project tree (root +
-    // nested subfolders) so an item anchored to the project is visible from any
-    // subfolder a session opens in — same tree resolution as the conversation
-    // summaries above. '__global__' items are always included.
+    // Saved items: every one in this project's database (shared by the projects
+    // linked to it) plus the '__global__' ones. See SAVED_ITEMS.
     const savedItems = cwd ? db.prepare(`
       SELECT summary, created_at, remind_at, expires_at FROM all_items
-      WHERE (${tree.clause} OR project_dir = '__global__') AND message_count = 0
+      WHERE ${SAVED_ITEMS}
       ORDER BY created_at ASC
-    `).all(...tree.params) : [];
+    `).all() : [];
 
     // Get conversation summaries
     let summaries = [];
@@ -2991,10 +3007,11 @@ async function restore(hookInput) {
     // and injects a "new context available" notice on the next prompt.
     try {
       if (cwd && session_id) {
+        const fresh = freshContextClause(cwd);
         const maxRow = db.prepare(`
           SELECT MAX(created_at) AS max_at FROM all_items
-          WHERE (src = 'p' OR project_dir = '__global__')
-        `).get();
+          WHERE ${fresh.clause}
+        `).get(...fresh.params);
         const watermark = {
           session_id,
           project_dir: cwd,
@@ -3165,7 +3182,7 @@ async function recall(hookInput) {
     // Saved items — one flat list. No categories, no prefixes, no lifecycle.
     const entries = db.prepare(`
       SELECT id, summary, created_at, project_dir, remind_at, expires_at FROM all_items
-      WHERE (src = 'p' OR project_dir = '__global__') AND message_count = 0
+      WHERE ${SAVED_ITEMS}
       ORDER BY created_at ASC
     `).all();
 
@@ -3179,13 +3196,14 @@ async function recall(hookInput) {
       output += '\n';
     }
 
-    // Context summaries
+    // Context summaries: this project's own sessions only.
     {
+      const tree = projectTreeClause(resolveProjectRoot(cwd));
       const lastSessionRow = db.prepare(`
         SELECT session_id FROM all_items
-        WHERE src = 'p'
+        WHERE ${tree.clause}
         ORDER BY created_at DESC LIMIT 1
-      `).get();
+      `).get(...tree.params);
 
       if (lastSessionRow) {
         // Last session in full, plus recent handoffs from earlier sessions —
@@ -3198,10 +3216,10 @@ async function recall(hookInput) {
 
         const priorHandoffs = db.prepare(`
           SELECT summary, created_at FROM all_items
-          WHERE src = 'p' AND session_id != ?
+          WHERE ${tree.clause} AND session_id != ?
             AND summary LIKE '[HANDOFF]%' AND summary NOT LIKE ?
           ORDER BY created_at DESC LIMIT 2
-        `).all(lastSessionRow.session_id, `[HANDOFF] ${OFF_PROJECT_TAG}%`);
+        `).all(...tree.params, lastSessionRow.session_id, `[HANDOFF] ${OFF_PROJECT_TAG}%`);
 
         if (priorHandoffs.length > 0) {
           output += `## Handoffs de sesiones anteriores (${priorHandoffs.length})\n\n`;
@@ -4080,6 +4098,13 @@ function watermarkFilePath(sessionId) {
   return join(WATERMARKS_DIR, `${sessionId}.json`);
 }
 
+// What the watermark watches: this project's summaries plus every saved item
+// the session can see — never the sessions of a project linked to the same DB.
+function freshContextClause(cwd) {
+  const tree = projectTreeClause(resolveProjectRoot(cwd));
+  return { clause: `(${tree.clause} OR project_dir = '__global__' OR (${SAVED_ITEMS}))`, params: tree.params };
+}
+
 async function checkFreshContextWatermark(hookInput) {
   const { session_id, cwd } = hookInput;
   if (!session_id || !cwd) return;
@@ -4096,14 +4121,15 @@ async function checkFreshContextWatermark(hookInput) {
   if (!db) return;
 
   try {
+    const fresh = freshContextClause(cwd);
     const rows = db.prepare(`
       SELECT summary, created_at, session_id, chunk_index FROM all_items
-      WHERE (src = 'p' OR project_dir = '__global__')
+      WHERE ${fresh.clause}
         AND created_at > ?
         AND session_id != ?
       ORDER BY created_at ASC
       LIMIT 20
-    `).all(wm.max_at, session_id);
+    `).all(...fresh.params, wm.max_at, session_id);
 
     if (rows.length === 0) return;
 
@@ -4911,12 +4937,12 @@ async function cmdStatus(cwd, sessionId) {
       const root = resolveProjectRoot(cwd);
       const tree = projectTreeClause(root);
       const count = (where, ...params) => db.prepare(`SELECT COUNT(*) AS c FROM all_items WHERE ${where}`).get(...params).c;
-      const notes = count(`(${tree.clause} OR project_dir = '__global__') AND message_count = 0`, ...tree.params);
+      const notes = count(SAVED_ITEMS);
       const handoffs = count(`${tree.clause} AND summary LIKE '[HANDOFF]%'`, ...tree.params);
       const summaries = count(`${tree.clause} AND message_count > 0`, ...tree.params);
       const last = db.prepare(`SELECT MAX(created_at) AS at FROM all_items WHERE ${tree.clause} AND message_count > 0`).get(...tree.params).at;
       const today = localDay(new Date());
-      const reminders = db.prepare(`SELECT remind_at FROM all_items WHERE (${tree.clause} OR project_dir = '__global__') AND remind_at IS NOT NULL`).all(...tree.params);
+      const reminders = db.prepare(`SELECT remind_at FROM all_items WHERE ${SAVED_ITEMS} AND remind_at IS NOT NULL`).all();
       const due = reminders.filter((r) => r.remind_at <= today).length;
       if (root) out.push(`Proyecto: ${projectDbPath(root)} (${size(projectDbPath(root))})`);
       out.push(`Global: ${config.db_path} (${size(config.db_path)})`);
@@ -4961,12 +4987,11 @@ function cmdExport(file, cwd) {
   const db = openDb(cwd);
   if (!db) { process.stdout.write('No database available.\n'); return; }
   try {
-    const tree = projectTreeClause(resolveProjectRoot(cwd));
     const rows = db.prepare(`
       SELECT summary, created_at, remind_at, expires_at, project_dir FROM all_items
-      WHERE (${tree.clause} OR project_dir = '__global__') AND message_count = 0
+      WHERE ${SAVED_ITEMS}
       ORDER BY created_at
-    `).all(...tree.params);
+    `).all();
     const meta = (r) => [`created: ${r.created_at}`, r.remind_at && `remind: ${r.remind_at}`, r.expires_at && `expires: ${r.expires_at}`, r.project_dir === '__global__' && 'global'].filter(Boolean).join('; ');
     const body = rows.map((r) => `- ${r.summary.replace(/\s+/g, ' ').trim()} <!-- ${meta(r)} -->`).join('\n');
     const path = file || join(cwd, 'secretary-notes.md');
