@@ -680,6 +680,7 @@ TheSecretary/
 
 | Version | Date | Change |
 |---|---|---|
+| 2.29.1 | 2026-12-10 | `/clean` also reopens a session whose file an earlier trim already cut: claude still held the whole context in memory, and the hook answered "nothing to trim" without reopening |
 | 2.29.0 | 2026-12-10 | Context trim: the `secretary` launcher no longer reopens the session by itself past the limit. `/clean` (alias `limpia`) reopens it cut to the last half of the limit and `/trim` (alias `recorta`, was `/secretary trim`) with the picker, when you choose; the status line shows `↻ /clean`. The background-task check is gone: a task whose end the transcript never recorded (a shell backgrounded by hand) blocked the reopen forever |
 | 2.28.0 | 2026-12-10 | `/secretary trim` (alias `recorta`): under the `secretary` launcher, stops `claude`, lists the session's prompts in the terminal with the context each start keeps, cuts everything before the one picked and resumes the session |
 | 2.27.3 | 2026-12-09 | Linked projects (one project's `.claude/the-secretary` symlinked to another's) share saved items and nothing else: notes and reminders are read from the whole database everywhere (restore, status, export, recall), while recall's last session and handoffs, the bullets bootstrap and the fresh-context notice keep to the project tree. The linked project writes its own `bullets-<folder>.md`, so two sessions open at once in the two folders no longer mix or overwrite each other's bullets |

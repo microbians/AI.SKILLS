@@ -4026,8 +4026,8 @@ async function userPromptHook(hookInput) {
     const reason = !launcher ? 'The Secretary: reabrir la sesión necesita arrancar con `secretary` en vez de `claude`'
       : pick ? (requestRelaunch(launcher, { session_id: hookInput.session_id, transcript_path: hookInput.transcript_path, cwd: hookInput.cwd, pick: true }),
         'The Secretary: elige desde dónde empieza la conversación…')
-      : cut === 'trimmed' ? (requestRelaunch(launcher, { session_id: hookInput.session_id }), 'The Secretary: reabriendo la sesión recortada…')
-      : cut === 'short' ? `The Secretary: la sesión ya cabe en ${Math.round(keep / 1000)}K; nada que recortar`
+      // 'short': the file was already cut, but claude still holds the whole context: reopen too.
+      : cut ? (requestRelaunch(launcher, { session_id: hookInput.session_id }), 'The Secretary: reabriendo la sesión recortada…')
       : 'The Secretary: no se pudo recortar la sesión';
     process.stdout.write(JSON.stringify({ decision: 'block', reason }));
     return;
