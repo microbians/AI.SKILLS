@@ -4013,6 +4013,16 @@ async function userPromptHook(hookInput) {
     return;
   }
 
+  // ── `/secretary trim`: stop claude, pick in the terminal where the session starts ──
+  if (/^\/secretary\s+(?:trim|recorta|recortar)\s*$/i.test(prompt.trim())) {
+    const reason = !launcher ? 'The Secretary: recortar necesita arrancar con `secretary` en vez de `claude`'
+      : sessionIsWorking(hookInput) ? 'The Secretary: hay trabajo en curso; recorta cuando termine'
+      : (requestRelaunch(launcher, { session_id: hookInput.session_id, transcript_path: hookInput.transcript_path, cwd: hookInput.cwd, pick: true }),
+        'The Secretary: elige desde dónde empieza la conversación…');
+    process.stdout.write(JSON.stringify({ decision: 'block', reason }));
+    return;
+  }
+
   // ── Context past the clear threshold, run under the `secretary` launcher ──
   // Trim, hold the prompt and have the launcher reopen the session with it.
   // Only a cut made now reopens: the reopened session's file is already short.
@@ -4387,16 +4397,17 @@ function handoffStatus(statusInput) {
  * hook cannot do it: it runs after the transcript is already loaded.) The
  * running session keeps appending to the file and keeps its context in memory.
  * The parent chain is walked back from the last message; the cut lands on the
- * earliest user prompt whose tail stays under `keepTokens` (see trimPlan).
+ * earliest user prompt whose tail stays under `keepTokens`, or on prompt `at`
+ * (see trimPlan).
  * Everything from the cut on is kept in file order (parallel tool
  * results hang on sibling branches), minus sidechains and tool calls still
  * waiting for a result. Every dropped line is first appended to
  * `<transcript>.bak`, which so keeps the whole history. Returns 'trimmed' when
  * the file was just cut, 'short' when it already was, false otherwise.
  */
-function trimSession({ transcript_path: transcriptPath, session_id, cwd }, keepTokens) {
+function trimSession({ transcript_path: transcriptPath, session_id, cwd }, keepTokens, at = null) {
   try {
-    const plan = trimPlan(transcriptPath, keepTokens, readTopicMarks(cwd, session_id));
+    const plan = trimPlan(transcriptPath, keepTokens, readTopicMarks(cwd, session_id), at);
     if (!plan || plan.cut < 0) return false;
     if (plan.cut === 0) return 'short';
     const { raw, rawLines, parsed, lines, chain, cut, CHAIN } = plan;
@@ -4445,10 +4456,11 @@ const isUserPrompt = (l) => isTypedPrompt(l.type === 'user' && !l.isMeta ? promp
  * user prompt whose tail stays under `keepTokens`, measured from the `usage`
  * the transcript records for each request. When the tail does not fit whole,
  * the cut moves to the earliest topic start (`marks`, prompt uuids) that fits,
- * so the kept part opens on a whole topic. `cut` is -1 when no prompt fits,
- * 0 when the file is already short; `prompts` are the prompts a cut keeps.
+ * so the kept part opens on a whole topic. `at` (a prompt uuid, the one picked
+ * in `/secretary trim`) cuts there instead. `cut` is -1 when no prompt fits,
+ * 0 when the file is already short; `points` are the prompts a cut can start at.
  */
-function trimPlan(transcriptPath, keepTokens, marks = new Set()) {
+function trimPlan(transcriptPath, keepTokens, marks = new Set(), at = null) {
   if (!transcriptPath || !existsSync(transcriptPath)) return null;
   try {
     const raw = readFileSync(transcriptPath, 'utf-8');
@@ -4462,38 +4474,47 @@ function trimPlan(transcriptPath, keepTokens, marks = new Set()) {
     const chain = [];
     for (let n = leaf; n; n = n.parentUuid ? byUuid.get(n.parentUuid) : null) chain.unshift(n);
 
-    // Tokens a tail adds, measured from the `usage` of each request: the sum of
-    // the growths between consecutive requests after the cut. A drop (an
-    // earlier resume or compaction restarted the context) adds nothing.
-    // (Estimating from content chars missed ~3x: images and hook text count.)
-    const contextOf = (l) => {
-      const u = l.type === 'assistant' && l.message?.usage;
-      return u ? (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) : null;
-    };
-    let cut = -1;
-    let mark = -1;
-    let tail = 0;
-    let next = null; // context of the closest request after i
-    let i = chain.length - 1;
-    for (; i >= 0; i--) {
-      const own = contextOf(chain[i]);
-      if (own != null) {
-        if (next != null) tail += Math.max(0, next - own);
-        next = own;
-      }
-      if (tail > keepTokens) break;
-      if (isUserPrompt(chain[i])) {
-        cut = i;
-        if (marks.has(chain[i].uuid)) mark = i;
-      }
+    const { points, total } = trimPoints(chain);
+    let cut;
+    if (at) cut = points.find((p) => p.uuid === at)?.i ?? -1;
+    else {
+      const fit = points.filter((p) => p.tail <= keepTokens);
+      const mark = total > keepTokens ? fit.find((p) => marks.has(p.uuid)) : null;
+      cut = (mark || fit[0])?.i ?? -1;
     }
-    if (i >= 0 && mark >= 0) cut = mark;
-    return { raw, rawLines, parsed, lines, chain, cut, CHAIN, prompts: chain.slice(Math.max(cut, 0)).filter(isUserPrompt).map((l) => promptText(l.message.content)) };
+    return { raw, rawLines, parsed, lines, chain, cut, CHAIN, points };
   } catch (err) {
     process.stderr.write(`[secretary] trim plan error: ${err.message}\n`);
     return null;
   }
 }
+/**
+ * Every typed prompt on the chain, as a place a trim can cut, with `tail`: the
+ * tokens the conversation keeps when it starts there, measured from the `usage`
+ * of each request (the sum of the growths between consecutive requests after
+ * it; a drop, from an earlier resume or compaction, adds nothing). `total` is
+ * the whole chain's. (Estimating from content chars missed ~3x: images and
+ * hook text count.)
+ */
+function trimPoints(chain) {
+  const contextOf = (l) => {
+    const u = l.type === 'assistant' && l.message?.usage;
+    return u ? (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) : null;
+  };
+  const points = [];
+  let tail = 0;
+  let next = null; // context of the closest request after i
+  for (let i = chain.length - 1; i >= 0; i--) {
+    const own = contextOf(chain[i]);
+    if (own != null) {
+      if (next != null) tail += Math.max(0, next - own);
+      next = own;
+    }
+    if (isUserPrompt(chain[i])) points.unshift({ i, uuid: chain[i].uuid, tail, text: promptText(chain[i].message.content) });
+  }
+  return { points, total: tail };
+}
+
 // Prompts that start a new topic, by uuid, as the session's handoff judged them
 // (see bgSummarize). A trim prefers to cut at one of them.
 const topicMarksKey = sessionId => `topics:${sessionId}`;
@@ -5118,7 +5139,7 @@ async function main() {
     process.exit(0);
   }
 
-  const validCommands = ['incremental', 'compact', 'restore', 'force', 'inject', 'recall', 'search', 'index-turns', 'index-vectors', 'sync', 'user-prompt', 'handoff-status', 'drain-global'];
+  const validCommands = ['incremental', 'compact', 'restore', 'force', 'inject', 'recall', 'search', 'index-turns', 'index-vectors', 'sync', 'user-prompt', 'handoff-status', 'drain-global', 'trim-points', 'trim-at'];
 
   if (command === 'drain-global') {
     cmdDrainGlobal(process.argv.includes('--dry-run'));
@@ -5215,6 +5236,9 @@ async function main() {
       case 'recall': await recall(hookInput); break;
       case 'user-prompt': await userPromptHook(hookInput); break;
       case 'handoff-status': handoffStatus(hookInput); break;
+      // The `secretary` launcher's `/secretary trim` picker: the prompts it lists, then the cut.
+      case 'trim-points': process.stdout.write(JSON.stringify(trimPlan(hookInput.transcript_path, Infinity)?.points || [])); break;
+      case 'trim-at': process.stdout.write(String(trimSession(hookInput, Infinity, process.argv[3]))); break;
     }
   } catch (err) {
     process.stderr.write(`[secretary] ${err.message}\n`);

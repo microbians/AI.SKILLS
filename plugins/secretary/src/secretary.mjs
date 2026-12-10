@@ -5,12 +5,14 @@
  * reload a running session's context, so past `context_clear_tokens` the
  * UserPromptSubmit hook trims the transcript, holds the prompt and signals
  * this launcher, which stops claude and starts it again with
- * `--resume <session> "<prompt>"`.
+ * `--resume <session> "<prompt>"`. `/secretary trim` reopens the same way,
+ * after a picker in the terminal chooses where the conversation starts.
  */
 import { spawn, execFileSync } from 'child_process';
 import { readFileSync, unlinkSync, existsSync, mkdirSync, cpSync } from 'fs';
 import { join, dirname, basename } from 'path';
 import { homedir } from 'os';
+import { fileURLToPath } from 'url';
 
 const CLAUDE = process.env.SECRETARY_CLAUDE || 'claude';
 const relaunchFile = join(homedir(), '.claude', 'the-secretary', 'relaunch', `${process.pid}.json`);
@@ -87,15 +89,82 @@ if (at >= 0) {
 let child = null;
 let relaunch = null;
 
+// summarize.mjs sits next to this file (the `secretary` command is a symlink to it).
+const SUMMARIZE = join(dirname(fileURLToPath(import.meta.url)), 'summarize.mjs');
+const summarize = (args, session) => execFileSync(process.execPath, [SUMMARIZE, ...args], { input: JSON.stringify(session), encoding: 'utf-8', env });
+
+/**
+ * `/secretary trim`: lists the session's prompts, oldest first, in the
+ * terminal claude just left; the one chosen becomes the first the
+ * conversation keeps, everything before it is cut. Resolves to its uuid,
+ * or null when cancelled (Esc, q, Ctrl+C) or when the first is chosen.
+ */
+function pickTrimPoint(points) {
+  if (!points.length || !process.stdin.isTTY) return Promise.resolve(null);
+  const out = process.stdout;
+  const k = (n) => `${Math.round(n / 1000)}K`;
+  let sel = 0;
+  const draw = () => {
+    const rows = Math.max(3, out.rows - 4);
+    const top = Math.min(Math.max(0, sel - Math.floor(rows / 2)), Math.max(0, points.length - rows));
+    const width = out.columns || 80;
+    const lines = points.slice(top, top + rows).map((p, j) => {
+      const i = top + j;
+      const tag = `${String(i + 1).padStart(String(points.length).length)}. `;
+      const size = ` ${k(p.tail)}`;
+      const room = Math.max(10, width - 2 - tag.length - size.length);
+      const text = p.text.replace(/\s+/g, ' ').trim();
+      const line = (text.length > room ? text.slice(0, room - 1) + '…' : text).padEnd(room);
+      return i === sel ? `\x1b[1m❯ ${tag}${line}\x1b[0m${size}` : `\x1b[2m  ${tag}\x1b[0m${line}\x1b[2m${size}\x1b[0m`;
+    });
+    const head = sel === 0 ? 'se conserva todo' : `se quitan ${sel} prompt${sel === 1 ? '' : 's'} del inicio`;
+    out.write(`\x1b[2J\x1b[H\x1b[1mRecortar la conversación\x1b[0m — elige el primer prompt que se conserva (${head})\n` +
+      `\x1b[2m↑↓ mover · Enter recortar · Esc cancelar · la cifra es el contexto que queda\x1b[0m\n\n${lines.join('\n')}`);
+  };
+  return new Promise((resolve) => {
+    const done = (uuid) => {
+      process.stdin.off('data', onKey);
+      process.stdin.setRawMode(false);
+      process.stdin.pause();
+      out.write('\x1b[?25h\x1b[?1049l');
+      resolve(uuid);
+    };
+    const onKey = (key) => {
+      const page = Math.max(1, out.rows - 5);
+      const moves = { '\x1b[A': -1, k: -1, '\x1b[B': 1, j: 1, '\x1b[5~': -page, '\x1b[6~': page, '\x1b[H': -Infinity, '\x1b[F': Infinity };
+      if (key in moves) sel = Math.min(points.length - 1, Math.max(0, sel + moves[key]));
+      else if (key === '\r') return done(sel ? points[sel].uuid : null);
+      else if (['\x1b', '\x03', 'q'].includes(key)) return done(null);
+      draw();
+    };
+    out.write('\x1b[?1049h\x1b[?25l');
+    process.stdin.setRawMode(true);
+    process.stdin.setEncoding('utf-8');
+    process.stdin.on('data', onKey);
+    process.stdin.resume();
+    draw();
+  });
+}
+
+async function trimByHand(session) {
+  try {
+    const uuid = await pickTrimPoint(JSON.parse(summarize(['trim-points'], session)));
+    if (uuid) summarize(['trim-at', uuid], session);
+  } catch (err) {
+    process.stderr.write(`secretary: trim failed: ${err.message}\n`);
+  }
+}
+
 function run(args) {
   child = spawn(CLAUDE, args, { stdio: 'inherit', env });
-  child.on('exit', (code, signal) => {
+  child.on('exit', async (code, signal) => {
     if (relaunch) {
-      const { session_id, prompt, account } = relaunch;
+      const { session_id, prompt, account, pick } = relaunch;
       if (account) {
         try { moveSession(relaunch, account.config_dir); useAccount(account); }
         catch (err) { process.stderr.write(`secretary: account switch failed: ${err.message}\n`); }
       }
+      if (pick) await trimByHand(relaunch);
       relaunch = null;
       run([...persistentArgs(claudeArgs), '--resume', session_id, ...(prompt ? ['--', prompt] : [])]);
       return;

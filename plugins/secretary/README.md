@@ -228,6 +228,8 @@ To move a running session to another Claude account without losing its context, 
 if [ -z "$profile" ] && [ -n "$CLAUDE_PROFILE" ]; then exec "$REAL" "$@"; fi
 ```
 
+To cut the start of a session by hand, send `/secretary trim` (alias `recorta`). `secretary` stops `claude` and lists the session's prompts in the terminal, oldest first, each with the context that remains if the conversation starts there: ↑↓ (or PgUp/PgDn) to move, Enter to cut everything before the chosen prompt, Esc to leave it whole. Then it resumes the session. The cut is the automatic trim's (dropped lines go to `<transcript>.bak`). Like the automatic trim, it waits while Claude is in a turn or a background task runs.
+
 To try it without filling a large context, `secretary -limit 30k` (or `-limit 30`, always in thousands) sets that session's limit in place of `context_clear_tokens`. Either way the warning (amber bar, nervous face) starts when the status line bar is one cell short of the limit's mark, and the kept tail is half of the limit. `-limit` is not passed to `claude`.
 
 To change the limit of one running session, `/secretary limit 300` (thousands of tokens) sets it, `/secretary limit off` skips it (no trim, no relaunch, no `/clear` advice; the status line shows `600K/off`) and `/secretary limit on` goes back to the default. It is stored per session id under `~/.claude/the-secretary/limit/`, so the launcher's relaunch keeps it, and other sessions are unaffected. It wins over `-limit` and `context_clear_tokens`.
@@ -462,6 +464,7 @@ The other chat commands:
 ```
 /secretary status                      # summarizing AI, databases, this session's limit, reminders
 /secretary limit [off|on|300]          # this session's context limit (see Context trim)
+/secretary trim                        # pick in the terminal where the conversation starts (see Context trim)
 /secretary summary [fecha]             # what was done each day (also: resumen, diario); default last 7 days
 /secretary recall decisiones           # also: reglas, pendiente, hecho (decisions, rules, pending, done)
 /secretary export [file]               # saved items to Markdown (default ./secretary-notes.md)
@@ -676,6 +679,7 @@ TheSecretary/
 
 | Version | Date | Change |
 |---|---|---|
+| 2.28.0 | 2026-12-10 | `/secretary trim` (alias `recorta`): under the `secretary` launcher, stops `claude`, lists the session's prompts in the terminal with the context each start keeps, cuts everything before the one picked and resumes the session |
 | 2.27.3 | 2026-12-09 | Linked projects (one project's `.claude/the-secretary` symlinked to another's) share saved items and nothing else: notes and reminders are read from the whole database everywhere (restore, status, export, recall), while recall's last session and handoffs, the bullets bootstrap and the fresh-context notice keep to the project tree. The linked project writes its own `bullets-<folder>.md`, so two sessions open at once in the two folders no longer mix or overwrite each other's bullets |
 | 2.27.2 | 2026-12-09 | Context trim: the `secretary` launcher no longer restarts while any background task of the session runs — shell commands, monitors and workflows too, not only agents (a restart killed a running background install). The transcript is read in order, so an agent revived with SendMessage counts as running again |
 | 2.27.1 | 2026-11-27 | Saved items are made self-contained word by word: the code finds each vague reference (`eso`, `esto`, `aquello`, `lo de antes`, `lo anterior`, `it`, `this`), asks the LLM only what it refers to and swaps the answer in. The rest of the note is never retyped by the model — Apple's on-device model, asked to copy the line, translated it, garbled its first word ("recuerda" → "revisa") or replaced the note with the bug's cause. A note with no vague word costs no LLM call |
