@@ -20,7 +20,7 @@ mkdir -p ~/.local/bin
 ln -sf ~/.claude/the-secretary/secretary.mjs ~/.local/bin/secretary   # ~/.local/bin must be in your PATH
 ```
 
-Start Claude with `secretary` (same arguments as `claude`) and a session past `context_clear_tokens` is trimmed and reopened by itself with the prompt you just sent. See [README → Context trim and the `secretary` launcher](README.md#context-trim-and-the-secretary-launcher-v2130).
+Start Claude with `secretary` (same arguments as `claude`) and, past `context_clear_tokens`, `/clean` trims the session and reopens it. See [README → Context trim and the `secretary` launcher](README.md#context-trim-and-the-secretary-launcher-v2130).
 
 Machine-specific behaviour (for example yielding the GPU to another program) does not go into these files: put it in `~/.claude/the-secretary/local/hooks.mjs` and `local/hooks.sh`, which nothing here ever overwrites. See [README → Local hooks](README.md#local-hooks-machine-specific-behaviour).
 

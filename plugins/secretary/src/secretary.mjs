@@ -2,10 +2,9 @@
 /**
  * secretary: runs `claude` with the same arguments (account flags included)
  * and reopens the session when its context is trimmed. Claude Code cannot
- * reload a running session's context, so past `context_clear_tokens` the
- * UserPromptSubmit hook trims the transcript, holds the prompt and signals
- * this launcher, which stops claude and starts it again with
- * `--resume <session> "<prompt>"`. `/secretary trim` reopens the same way,
+ * reload a running session's context, so on `/clean` the UserPromptSubmit
+ * hook trims the transcript and signals this launcher, which stops claude and
+ * starts it again with `--resume <session>`. `/trim` reopens the same way,
  * after a picker in the terminal chooses where the conversation starts.
  */
 import { spawn, execFileSync } from 'child_process';
@@ -94,7 +93,7 @@ const SUMMARIZE = join(dirname(fileURLToPath(import.meta.url)), 'summarize.mjs')
 const summarize = (args, session) => execFileSync(process.execPath, [SUMMARIZE, ...args], { input: JSON.stringify(session), encoding: 'utf-8', env });
 
 /**
- * `/secretary trim`: lists the session's prompts, oldest first, in the
+ * `/trim`: lists the session's prompts, oldest first, in the
  * terminal claude just left; the one chosen becomes the first the
  * conversation keeps, everything before it is cut. Resolves to its uuid,
  * or null when cancelled (Esc, q, Ctrl+C) or when the first is chosen.

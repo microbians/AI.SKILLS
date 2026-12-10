@@ -102,6 +102,7 @@ if [ "$1" = "--uninstall" ]; then
 
   # Remove skill
   rm -rf "$SKILL_DEST" "$LEGACY_SKILL_DEST"
+  rm -f "$HOME/.claude/commands/trim.md" "$HOME/.claude/commands/clean.md"
   info "Removed $SKILL_DEST"
 
   # Remove directories (current + legacy)
@@ -191,6 +192,9 @@ rm -rf "$LEGACY_SKILL_DEST" # renamed to "secretary" in 2.11.0 (/secretary)
 mkdir -p "$SKILL_DEST"
 cp "$SCRIPT_DIR/skill/SKILL.md" "$SKILL_DEST/SKILL.md"
 info "Skill installed at $SKILL_DEST"
+mkdir -p "$HOME/.claude/commands"
+cp "$SCRIPT_DIR/commands/trim.md" "$SCRIPT_DIR/commands/clean.md" "$HOME/.claude/commands/"
+info "Commands /trim and /clean installed"
 
 # 3. Install npm dependencies
 info "Installing dependencies..."
@@ -381,7 +385,7 @@ case "$PKG_INSTALLED" in
     ;;
 esac
 echo "  Restart Claude Code to activate the hooks."
-echo "  Start it with \`secretary\` (same arguments as \`claude\`) to reopen trimmed sessions automatically."
+echo "  Start it with \`secretary\` (same arguments as \`claude\`) so \`/clean\` and \`/trim\` can reopen a session trimmed."
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) warn "~/.local/bin is not in your PATH — add it to use \`secretary\`" ;; esac
 echo "  To uninstall: bash $SCRIPT_DIR/install.sh --uninstall"
 echo ""

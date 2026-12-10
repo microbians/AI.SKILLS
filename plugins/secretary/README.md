@@ -220,7 +220,7 @@ The check is cheap (a single SQLite query per prompt) and fires only when there 
 
 Past `context_clear_tokens` the session transcript is trimmed in place to its last half (dropped lines go to `<transcript>.bak`). Claude Code cannot reload a running session's context, so the trim only takes effect when the session is reopened with `/resume <id>`, which the status line shows.
 
-Start Claude with `secretary` instead of `claude` and that step is automatic. `secretary` takes every argument `claude` takes (account flags of your own `claude` wrapper included) and runs `claude` with them. When the context is past the threshold, the prompt you send trims the transcript, is held, and `secretary` stops `claude` and starts it again with the same arguments plus `--resume <id> "<prompt>"`: the session comes back short and your prompt is sent. The status line shows `↻ al enviar` instead of `/resume`. Pasted images in that one prompt are not carried over. If Claude is in a turn or a background task of the session is still running (agent, shell command, monitor or workflow), nothing is trimmed or restarted: the prompt goes through normally and the next one tries again.
+Start Claude with `secretary` instead of `claude` and you reopen it when you choose. `secretary` takes every argument `claude` takes (account flags of your own `claude` wrapper included) and runs `claude` with them. Past the threshold the status line shows `↻ /clean` instead of `/resume`; send `/clean` (alias `limpia`) and the transcript is trimmed to the last half of the limit, `secretary` stops `claude` and starts it again with the same arguments plus `--resume <id>`. Nothing restarts on its own: reopening stops everything `claude` runs, background shells, agents and monitors included, so you send it when that work is done or no longer needed.
 
 To move a running session to another Claude account without losing its context, send `/secretary account <name | email | folder>` (alias `cuenta`; no name lists the accounts, found as in `/secretary ai --account`). `secretary` copies the session's transcript (and its subagent and tool-result folder) into that account's `<config>/projects/` folder, stops `claude` and starts it again with `CLAUDE_CONFIG_DIR` set to that account (removed for `default`), `CLAUDE_PROFILE` set to the email's user, and `--resume <id>`. Options `claude --help` does not list are dropped from then on: they are your wrapper's account flags (`claude -work`), which would pick the old account again. A wrapper that picks the account itself must keep an inherited `CLAUDE_PROFILE` when no account flag is given:
 
@@ -228,7 +228,7 @@ To move a running session to another Claude account without losing its context, 
 if [ -z "$profile" ] && [ -n "$CLAUDE_PROFILE" ]; then exec "$REAL" "$@"; fi
 ```
 
-To cut the start of a session by hand, send `/secretary trim` (alias `recorta`). `secretary` stops `claude` and lists the session's prompts in the terminal, oldest first, each with the context that remains if the conversation starts there: ↑↓ (or PgUp/PgDn) to move, Enter to cut everything before the chosen prompt, Esc to leave it whole. Then it resumes the session. The cut is the automatic trim's (dropped lines go to `<transcript>.bak`). Like the automatic trim, it waits while Claude is in a turn or a background task runs.
+To pick the cut yourself, send `/trim` (alias `recorta`). `secretary` stops `claude` and lists the session's prompts in the terminal, oldest first, each with the context that remains if the conversation starts there: ↑↓ (or PgUp/PgDn) to move, Enter to cut everything before the chosen prompt, Esc to leave it whole. Then it resumes the session. The cut is `/clean`'s (dropped lines go to `<transcript>.bak`). `/trim` and `/clean` are installed as commands in `~/.claude/commands/`; the hook handles them, so their text never reaches Claude.
 
 To try it without filling a large context, `secretary -limit 30k` (or `-limit 30`, always in thousands) sets that session's limit in place of `context_clear_tokens`. Either way the warning (amber bar, nervous face) starts when the status line bar is one cell short of the limit's mark, and the kept tail is half of the limit. `-limit` is not passed to `claude`.
 
@@ -464,7 +464,8 @@ The other chat commands:
 ```
 /secretary status                      # summarizing AI, databases, this session's limit, reminders
 /secretary limit [off|on|300]          # this session's context limit (see Context trim)
-/secretary trim                        # pick in the terminal where the conversation starts (see Context trim)
+/trim                                  # pick in the terminal where the conversation starts (see Context trim)
+/clean                                 # reopen the session cut to the last half of the limit
 /secretary summary [fecha]             # what was done each day (also: resumen, diario); default last 7 days
 /secretary recall decisiones           # also: reglas, pendiente, hecho (decisions, rules, pending, done)
 /secretary export [file]               # saved items to Markdown (default ./secretary-notes.md)
@@ -679,6 +680,7 @@ TheSecretary/
 
 | Version | Date | Change |
 |---|---|---|
+| 2.29.0 | 2026-12-10 | Context trim: the `secretary` launcher no longer reopens the session by itself past the limit. `/clean` (alias `limpia`) reopens it cut to the last half of the limit and `/trim` (alias `recorta`, was `/secretary trim`) with the picker, when you choose; the status line shows `↻ /clean`. The background-task check is gone: a task whose end the transcript never recorded (a shell backgrounded by hand) blocked the reopen forever |
 | 2.28.0 | 2026-12-10 | `/secretary trim` (alias `recorta`): under the `secretary` launcher, stops `claude`, lists the session's prompts in the terminal with the context each start keeps, cuts everything before the one picked and resumes the session |
 | 2.27.3 | 2026-12-09 | Linked projects (one project's `.claude/the-secretary` symlinked to another's) share saved items and nothing else: notes and reminders are read from the whole database everywhere (restore, status, export, recall), while recall's last session and handoffs, the bullets bootstrap and the fresh-context notice keep to the project tree. The linked project writes its own `bullets-<folder>.md`, so two sessions open at once in the two folders no longer mix or overwrite each other's bullets |
 | 2.27.2 | 2026-12-09 | Context trim: the `secretary` launcher no longer restarts while any background task of the session runs — shell commands, monitors and workflows too, not only agents (a restart killed a running background install). The transcript is read in order, so an agent revived with SendMessage counts as running again |

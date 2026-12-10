@@ -4013,32 +4013,29 @@ async function userPromptHook(hookInput) {
     return;
   }
 
-  // ── `/secretary trim`: stop claude, pick in the terminal where the session starts ──
-  if (/^\/secretary\s+(?:trim|recorta|recortar)\s*$/i.test(prompt.trim())) {
-    const reason = !launcher ? 'The Secretary: recortar necesita arrancar con `secretary` en vez de `claude`'
-      : sessionIsWorking(hookInput) ? 'The Secretary: hay trabajo en curso; recorta cuando termine'
-      : (requestRelaunch(launcher, { session_id: hookInput.session_id, transcript_path: hookInput.transcript_path, cwd: hookInput.cwd, pick: true }),
-        'The Secretary: elige desde dónde empieza la conversación…');
+  // ── `/trim` and `/clean`: the user reopens the session when they choose ──
+  // Reopening stops claude and everything it runs (background shells too):
+  // the status line shows what runs, the user decides. `/trim` picks in the
+  // terminal where the conversation starts; `/clean` cuts to the last half of
+  // the limit, as the hint past the limit says.
+  const reopen = prompt.trim().match(/^\/(?:secretary\s+)?(trim|recorta|recortar|clean|limpia|limpiar)\s*$/i);
+  if (reopen) {
+    const pick = /^(?:trim|recorta)/i.test(reopen[1]);
+    const keep = (limitsFor(hookInput.session_id) || { keep: Math.round(config.context_clear_tokens / 2) }).keep;
+    const cut = !launcher || pick ? null : trimSession(hookInput, keep);
+    const reason = !launcher ? 'The Secretary: reabrir la sesión necesita arrancar con `secretary` en vez de `claude`'
+      : pick ? (requestRelaunch(launcher, { session_id: hookInput.session_id, transcript_path: hookInput.transcript_path, cwd: hookInput.cwd, pick: true }),
+        'The Secretary: elige desde dónde empieza la conversación…')
+      : cut === 'trimmed' ? (requestRelaunch(launcher, { session_id: hookInput.session_id }), 'The Secretary: reabriendo la sesión recortada…')
+      : cut === 'short' ? `The Secretary: la sesión ya cabe en ${Math.round(keep / 1000)}K; nada que recortar`
+      : 'The Secretary: no se pudo recortar la sesión';
     process.stdout.write(JSON.stringify({ decision: 'block', reason }));
     return;
   }
 
-  // ── Context past the clear threshold, run under the `secretary` launcher ──
-  // Trim, hold the prompt and have the launcher reopen the session with it.
-  // Only a cut made now reopens: the reopened session's file is already short.
   const limits = limitsFor(hookInput.session_id);
   const tokens = limits ? contextTokens(hookInput.transcript_path) : 0;
   const over = Boolean(limits) && tokens >= limits.clear;
-  // Reopening stops claude and everything it runs: with work in flight, leave
-  // the session whole and try again on the next prompt the user types. Agent
-  // reports and task notifications also arrive here, and never reopen.
-  const working = over && Boolean(launcher) && (!isTypedPrompt(prompt) || sessionIsWorking(hookInput));
-  const trim = over && !working && trimSession(hookInput, limits.keep);
-  if (launcher && trim === 'trimmed') {
-    requestRelaunch(launcher, { session_id: hookInput.session_id, prompt });
-    process.stdout.write(JSON.stringify({ decision: 'block', reason: 'The Secretary: reabriendo la sesión recortada…' }));
-    return;
-  }
 
   // ── Recall question → load the skill, said in the turn it applies to ──
   // The CLAUDE.md rule is read once at session start. By the time the question
@@ -4055,10 +4052,12 @@ async function userPromptHook(hookInput) {
   // ── Context past the clear threshold ──
   // Every turn resends the whole context, so a long session costs more per
   // turn the longer it runs. The handoff makes /clear cheap; say when to do it.
-  // Under the launcher the reopen above does it, and a file already short was
-  // just reopened (its last usage predates the cut); an uncuttable one still asks.
-  if (over && !working && !(launcher && trim)) {
-    const howTo = trim
+  // Under the launcher `/clean` reopens it cut; without it the file is cut now
+  // and `/resume` reopens it.
+  if (over) {
+    const trim = !launcher && trimSession(hookInput, limits.keep);
+    const howTo = launcher ? `dile que escriba \`/clean\` (reabre esta sesión recortada) o \`/trim\` (elige él dónde empieza)`
+      : trim
       ?`dale en un bloque de código el comando que retoma esta misma sesión, ya recortada a los últimos mensajes: ` +
         `\`/resume ${hookInput.session_id}\``
       : `dile que haga \`/clear\` (el handoff conserva el hilo)`;
@@ -4379,7 +4378,7 @@ function handoffStatus(statusInput) {
   if (jobs.length) parts.push(jobs.map((job, i) => `${i ? `\x1b[1m${job.name}\x1b[0m ` : ''}${jobBar(job)}`).join(' · '));
   else if (tokens) {
     const color = STATUS_PALETTE[level];
-    const hint = tokens < clear ? '' : process.env.SECRETARY_LAUNCHER_PID ? ' ↻ al enviar' : ` /resume ${session_id}`;
+    const hint = tokens < clear ? '' : process.env.SECRETARY_LAUNCHER_PID ? ' ↻ /clean' : ` /resume ${session_id}`;
     const bar = statusBar(tokens / windowSize, CELLS, color, mark);
     const kilo = n => `${Math.round(n / 1000)}K`;
     parts.push(`${bar} ${paint(color, `${kilo(tokens)}/${off ? 'off' : kilo(clear)}${hint}`)}`);
@@ -4457,7 +4456,7 @@ const isUserPrompt = (l) => isTypedPrompt(l.type === 'user' && !l.isMeta ? promp
  * the transcript records for each request. When the tail does not fit whole,
  * the cut moves to the earliest topic start (`marks`, prompt uuids) that fits,
  * so the kept part opens on a whole topic. `at` (a prompt uuid, the one picked
- * in `/secretary trim`) cuts there instead. `cut` is -1 when no prompt fits,
+ * in `/trim`) cuts there instead. `cut` is -1 when no prompt fits,
  * 0 when the file is already short; `points` are the prompts a cut can start at.
  */
 function trimPlan(transcriptPath, keepTokens, marks = new Set(), at = null) {
@@ -4612,10 +4611,6 @@ function contextTokens(transcriptPath) {
   }
 }
 
-// A prompt sent to a free session flips its status to busy just before the
-// hook runs (measured: ~30 ms). A status older than this was already there.
-const PROMPT_STATUS_GRACE_MS = 1000;
-
 // Claude Code's folders: the account's (CLAUDE_CONFIG_DIR) and ~/.claude, where
 // every account's sessions register (<pid>.json) whatever CLAUDE_CONFIG_DIR says.
 const claudeDirs = () => [...new Set([process.env.CLAUDE_CONFIG_DIR, join(homedir(), '.claude')].filter(Boolean))];
@@ -4728,45 +4723,6 @@ function cmdSend([project, ...words], cwd) {
   process.stdout.write(open.length
     ? `Open sessions there (they get it on their next prompt; wake them now with SendMessage): ${open.map((r) => `${r.name} [${r.status}]`).join(', ')}\n`
     : 'No session open there.\n');
-}
-
-// Every background task of the session — agent, shell, monitor, workflow —
-// starts with a tool result naming its id and ends with a task notification
-// carrying it (or a TaskStop of it). Read in order, so an agent revived by
-// SendMessage after its notification counts again. An agent that only yields
-// to its own background work also notifies, and lives on. The api-request
-// copies replay old messages out of order: skipped.
-const TASK_LAUNCH_IDS = (r) => [
-  r.status === 'async_launched' && r.agentId, r.backgroundTaskId, r.taskId, r.revivedAgentId, r.resumedAgentId,
-].filter(Boolean);
-
-function hasRunningTask(transcriptPath) {
-  const running = new Set();
-  for (const line of readFileSync(transcriptPath, 'utf-8').split('\n')) {
-    if (!/task|agent/i.test(line)) continue;
-    let entry;
-    try { entry = JSON.parse(line); } catch { continue; }
-    if (entry.isSidechain || String(entry.type).startsWith('api-request')) continue;
-    const result = entry.toolUseResult;
-    if (result && typeof result === 'object') {
-      for (const id of TASK_LAUNCH_IDS(result)) running.add(id);
-      if (result.task_id) running.delete(result.task_id);
-    }
-    for (const [, id, after] of line.matchAll(/<task-id>([^<]+)<\/task-id>(.*?)(?:<\/summary>|$)/g)) {
-      if (!after.includes('is waiting on its own background work')) running.delete(id);
-    }
-  }
-  return running.size > 0;
-}
-
-// Is Claude in a turn, or a background task of this session still running?
-// Not knowing counts as working: a wrong yes only delays the reopen to the next prompt.
-function sessionIsWorking({ session_id, transcript_path }) {
-  const record = liveSessionRecord(session_id);
-  if (!record) return true;
-  const inTurn = ['busy', 'waiting'].includes(record.status) && Date.now() - record.statusUpdatedAt > PROMPT_STATUS_GRACE_MS;
-  if (inTurn) return true;
-  try { return hasRunningTask(transcript_path); } catch { return true; }
 }
 
 // ═══════════════════ BACKEND SWITCH ═══════════════════
@@ -5236,7 +5192,7 @@ async function main() {
       case 'recall': await recall(hookInput); break;
       case 'user-prompt': await userPromptHook(hookInput); break;
       case 'handoff-status': handoffStatus(hookInput); break;
-      // The `secretary` launcher's `/secretary trim` picker: the prompts it lists, then the cut.
+      // The `secretary` launcher's `/trim` picker: the prompts it lists, then the cut.
       case 'trim-points': process.stdout.write(JSON.stringify(trimPlan(hookInput.transcript_path, Infinity)?.points || [])); break;
       case 'trim-at': process.stdout.write(String(trimSession(hookInput, Infinity, process.argv[3]))); break;
     }

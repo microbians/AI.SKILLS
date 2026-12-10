@@ -37,7 +37,7 @@ A set of Claude Code hooks:
 - **UserPromptSubmit** — "Remember that…", "forget…", "do you remember…?" are caught and acted on before Claude replies.
 - **Stop** — a handoff: what was done, what is broken or untested, the next step, the rules you repeated, the files touched.
 
-The status line shows a blinking face, the context used against the trim limit, the model and your plan usage. Past the limit, Claude started as `secretary` drops the oldest topics and reopens the session; `/secretary trim` lists your prompts in the terminal so you pick where the conversation starts.
+The status line shows a blinking face, the context used against the trim limit, the model and your plan usage. Past the limit, Claude started as `secretary` shows `/clean`, which drops the oldest topics and reopens the session when you send it; `/trim` lists your prompts in the terminal so you pick where the conversation starts.
 
 ## The memory travels with the folder
 

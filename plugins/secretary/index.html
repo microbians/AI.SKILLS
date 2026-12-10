@@ -525,7 +525,7 @@ footer.foot a { color: var(--on-enamel); }
         <div class="duty"><h3>Check-out</h3><span class="hook">Stop</span><p>A handoff: what was done, what is broken or untested, the next step, the rules you repeated, the files touched.</p></div>
       </div>
       <pre class="statusline" aria-label="Status line example"><span class="face">( ∵ᴖ ᴗ ᴖ∵ )</span> Secretary <span class="fill">█</span><span class="bar">░░░░░░░</span><span class="mark">│</span><span class="bar">░░░░░░░░</span>   56K/500K · Opus 5.5 medium · <span class="fill">█</span>░░░░ 12% <span class="yel">▒▓██</span>░ 78% · work</pre>
-      <p class="caption">The status line: a desk clerk who blinks, the context used against the trim limit, the model, and your plan usage. Past the limit, Claude started as <code>secretary</code> drops the oldest topics and reopens the session; <code>/secretary trim</code> lists your prompts in the terminal so you pick where the conversation starts.</p>
+      <p class="caption">The status line: a desk clerk who blinks, the context used against the trim limit, the model, and your plan usage. Past the limit, Claude started as <code>secretary</code> shows <code>/clean</code>, which drops the oldest topics and reopens the session when you send it; <code>/trim</code> lists your prompts in the terminal so you pick where the conversation starts.</p>
     </div>
   </section>
 
@@ -747,7 +747,7 @@ const dim = t => `<span class="dim">${cells(t)}</span>`;
 function renderStatus() {
   const level = sim.tokens >= SIM.clear ? "alert" : sim.tokens >= SIM.warn ? "warn" : "ok";
   const color = PALETTE[level];
-  const hint = sim.tokens >= SIM.clear ? " /resume 4f2a91c" : "";
+  const hint = sim.tokens >= SIM.clear ? " ↻ /clean" : "";
   const bar = statusBar(sim.tokens / SIM.window, 16, color, Math.round((SIM.clear / SIM.window) * 16));
   const usage = [sim.five, sim.seven].map(p => {
     const c = PALETTE[p >= 90 ? "alert" : p >= 75 ? "warn" : "ok"];
@@ -842,8 +842,8 @@ async function session() {
   line("");
   await wait(3200);
 
-  await type("commit it");
-  say("⎿ The Secretary: context past the limit, trimming to the last topic…", "dim");
+  await type("/clean");
+  say("⎿ The Secretary: reopening the trimmed session…", "dim");
   await wait(1400);
   logEl.innerHTML = "";
   sim.tokens = 0; renderStatus();
@@ -855,9 +855,9 @@ async function session() {
   say("  Accomplished: useCartTotals fixed; 148/148 e2e tests pass.", "dim");
   say("  Don't break: EU prices always show tax included.", "dim");
   line("");
-  say("commit it", "user");
-  line("");
   notice("☑ Memory recovered from today (31 items)");
+  await wait(900);
+  await type("commit it");
   line(`${paint("#79c27e", "⏺")} <b>Bash</b>(git commit -am "Round cart totals once")`);
   say("  ⎿  [main 8c41d2e] Round cart totals once", "dim");
   await grow(221000, 3);
