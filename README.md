@@ -16,6 +16,10 @@ A collection of drop-in components that give AI agents persistent memory, safer 
 │                              backups + auto-prune (Node CLI)    │
 │    - code-index/             Incremental symbol index +         │
 │                              relational edge graph (SQLite)     │
+│    - ship/                   One-run ship: checks, scrub,       │
+│                              commit, push, CI + live watch      │
+│    - edit-check/             Silent post-edit syntax/project    │
+│                              check, speaks only on failure      │
 │                                                                 │
 │  skills/           instructions only (SKILL.md + references)    │
 │    - gfx-perf/               Measured perf work: JS, Canvas2D,  │
@@ -56,6 +60,8 @@ A collection of drop-in components that give AI agents persistent memory, safer 
   - [TheSecretary](#thesecretary) ⭐
   - [SafeEdit](#safeedit)
   - [CodeIndex](#codeindex)
+  - [Ship](#ship)
+  - [EditCheck](#editcheck)
 - [Skills](#skills)
   - [GFXPerf](#gfxperf)
   - [WebPerf](#webperf)
@@ -183,6 +189,48 @@ A fast, incremental **symbol index** so the agent can answer *"where is `X` defi
 **Install path:** `~/.claude/codeindex/` (engine + hook), `~/.claude/skills/code-index/` (behavior rules).
 
 **Requirements:** Node.js 22+ (built-in `node:sqlite`), universal-ctags (`brew install universal-ctags`).
+
+---
+
+### Ship
+
+> [`plugins/ship/`](plugins/ship/)
+
+A ship is always the same steps, and only two of them are decisions: which paths, and the message. `ship.sh` runs the rest as checks that pass silently or stop the run with their reason, so the agent is woken once, by the result, instead of thinking after every step.
+
+```bash
+bash ~/.claude/ship/ship.sh -m "<message>" <path>...   # or --all; run it in the background
+```
+
+- **Stage → project check → scrub → commit → push → watch**, stopping at the first failure
+- **`.claude/ship-check.sh`** — the project's own rules (version bumps, files kept out of commits); may rewrite the index
+- **Scrub** of the staged changes: home paths, your git email, keys and tokens, databases, backups, env and memory files, plus the words in `.claude/ship-private.txt`
+- **`deploy-watch.sh`** — every GitHub Actions run of the commit must pass, then the live URL (`.claude/ship.conf`) must answer and show the expected text; also runs alone
+- One last line to act on: `SHIP OK …` or `SHIP FAILED (<step>): …`
+
+**Includes:** `src/ship.sh`, `src/deploy-watch.sh`, `src/ship-scrub.mjs`, `install.sh`, `skill/SKILL.md`
+
+**Install path:** `~/.claude/ship/`, `~/.claude/skills/ship/`.
+
+**Requirements:** git, Node.js 18+, jq; `gh` for the CI watch.
+
+---
+
+### EditCheck
+
+> [`plugins/edit-check/`](plugins/edit-check/)
+
+A `PostToolUse` hook that checks every file the agent writes and says nothing when it passes: the agent is not spent reading "OK", and a broken file comes back as feedback on the edit that broke it.
+
+- **Syntax by extension**, with each stack's own parser and no dependencies: JS (`node --check`), JSON, shell, Python, PHP, Swift
+- **`.claude/edit-check.sh <file>`** — the project's own check (typecheck, lint, a test), from the nearest folder that has one
+- Exit 2 with the error on failure, which Claude Code hands back to the agent
+
+**Includes:** `src/edit-check.mjs`, `hooks.json`, `install.sh`, `skill/SKILL.md`
+
+**Install path:** `~/.claude/edit-check/` (hook), `~/.claude/skills/edit-check/`.
+
+**Requirements:** Node.js 18+.
 
 ---
 

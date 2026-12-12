@@ -1921,58 +1921,7 @@ function isToolOutputLine(line) {
 }
 
 /**
- * Use the local LLM to classify a user line into an intent.
- * Returns: { intent, content }
- *
- * Intents: SAVE, FORGET, NONE — the index is flat, so there is nothing to
- * classify beyond "write this down" vs "drop this".
- */
-async function classifyIntent(line) {
-  const prompt = `Classify this user message into exactly ONE intent. The user is talking to an AI coding assistant that keeps a single flat index of everything worth remembering.
-
-USER MESSAGE: "${line}"
-
-INTENTS:
-- SAVE: User wants something written down — a fact about themselves, a preference, an observation, a task, anything. Key signals: "recuerda que", "soy...", "mi nombre es...", "prefiero...", "toma nota", "anota", "apunta", "avísame", "recuérdame", "remember that", "note down", "remind me".
-- FORGET: User wants something dropped from the index. Key signals: "olvida que...", "forget that...", "ya no soy...", "borra la nota...", "cancela el recordatorio...", "ya hice..."
-- NONE: Not an order, just regular conversation
-
-RESPOND WITH ONLY ONE LINE in this exact format:
-INTENT|content text here
-
-Where INTENT is one of: SAVE, FORGET, NONE
-And content is the extracted core content, without the command words.
-For NONE, content can be empty.
-
-Examples:
-- "recuerda que soy developer senior" → SAVE|soy developer senior
-- "toma nota: el servidor se cae los martes" → SAVE|el servidor se cae los martes
-- "avísame el viernes que hay deploy" → SAVE|hay deploy el viernes
-- "olvida lo del mono" → FORGET|lo del mono
-- "borra la nota del servidor" → FORGET|del servidor
-- "cambia el color del botón a rojo" → NONE|
-- "avisa a web-app de que el bug del token está resuelto" → NONE|  (a message for another project, sent by the assistant)`;
-
-  try {
-    const response = await callLLM(prompt, 50);
-    const cleaned = response.trim().split('\n')[0]; // take first line only
-    const pipeIdx = cleaned.indexOf('|');
-    if (pipeIdx === -1) return { intent: 'NONE', content: '' };
-
-    const intent = cleaned.slice(0, pipeIdx).trim().toUpperCase();
-    const content = cleaned.slice(pipeIdx + 1).trim();
-
-    const validIntents = ['SAVE', 'FORGET', 'NONE'];
-    if (!validIntents.includes(intent)) return { intent: 'NONE', content: '' };
-
-    return { intent, content };
-  } catch {
-    return { intent: 'NONE', content: '' };
-  }
-}
-
-/**
- * Regex-only fallback classification (when LLM is not available).
+ * Classify a user line into an intent: SAVE, FORGET or NONE.
  */
 function classifyIntentRegex(line) {
   const t = line.trim();
@@ -3078,6 +3027,19 @@ async function force(hookInput, { stopLlm = false } = {}) {
     if (text.length < minChars) {
       process.stderr.write('☑ Session memory: nothing new to save\n');
       return;
+    }
+
+    // Stop fires after every reply and SessionEnd once more at close, each reading the
+    // whole transcript. The same input yields the same handoff, so the model is woken
+    // only when the input differs from the one the last handoff was written from.
+    if (stopLlm) {
+      const inputKey = `handoff-input:${session_id}`;
+      const inputHash = createHash('sha1').update(text).digest('hex');
+      if (db.prepare('SELECT value FROM state WHERE key = ?').get(inputKey)?.value === inputHash) {
+        process.stderr.write('☑ Session memory: nothing new to save\n');
+        return;
+      }
+      db.prepare(`INSERT OR REPLACE INTO state (key, value, updated_at) VALUES (?, ?, datetime('now'))`).run(inputKey, inputHash);
     }
 
     // Update offset NOW so next call doesn't re-process
@@ -4720,8 +4682,11 @@ function cmdSend([project, ...words], cwd) {
   } finally { db.close(); }
   const open = liveSessionRecords().filter((r) => r.cwd && resolveProjectRoot(r.cwd) === found.root);
   process.stdout.write(`📨 Saved for ${basename(found.root)} (${found.root}): its next session opens with it under ⏰ Avisos pendientes.\n`);
+  // Session names repeat across projects, so each one carries its start age:
+  // the SendMessage target is the ListAgents row with that name AND that age.
+  const age = (ms) => { const m = Math.round((Date.now() - ms) / 60000); return m < 60 ? `${m}m ago` : m < 1440 ? `${Math.round(m / 60)}h ago` : `${Math.round(m / 1440)}d ago`; };
   process.stdout.write(open.length
-    ? `Open sessions there (they get it on their next prompt; wake them now with SendMessage): ${open.map((r) => `${r.name} [${r.status}]`).join(', ')}\n`
+    ? `Open sessions there (they get it on their next prompt; wake them now with SendMessage to the ListAgents row with this name AND this start age): ${open.map((r) => `"${r.name}" started ${age(r.startedAt)} [${r.status}]`).join(', ')}\n`
     : 'No session open there.\n');
 }
 

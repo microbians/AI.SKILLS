@@ -680,6 +680,8 @@ TheSecretary/
 
 | Version | Date | Change |
 |---|---|---|
+| 2.29.3 | 2026-12-12 | The handoff is written only when its input changed: Stop fires after every reply and SessionEnd once more at close, each reading the whole transcript, and the same input yields the same handoff — the local model is no longer woken for it. The unused LLM intent classifier is gone (the regex one is the only one) |
+| 2.29.2 | 2026-12-11 | `send` names each open session of the target project with its start age ("started 52m ago"): session names repeat across projects, so the SendMessage target is the ListAgents row with that name AND that age |
 | 2.29.1 | 2026-12-10 | `/clean` also reopens a session whose file an earlier trim already cut: claude still held the whole context in memory, and the hook answered "nothing to trim" without reopening |
 | 2.29.0 | 2026-12-10 | Context trim: the `secretary` launcher no longer reopens the session by itself past the limit. `/clean` (alias `limpia`) reopens it cut to the last half of the limit and `/trim` (alias `recorta`, was `/secretary trim`) with the picker, when you choose; the status line shows `↻ /clean`. The background-task check is gone: a task whose end the transcript never recorded (a shell backgrounded by hand) blocked the reopen forever |
 | 2.28.0 | 2026-12-10 | `/secretary trim` (alias `recorta`): under the `secretary` launcher, stops `claude`, lists the session's prompts in the terminal with the context each start keeps, cuts everything before the one picked and resumes the session |
