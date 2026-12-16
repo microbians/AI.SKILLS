@@ -76,6 +76,16 @@ if [ -f "$REPO/claude-md/CLAUDE.md" ]; then
   fi
 fi
 
+# The CLI tools the global CLAUDE.md relies on (claude-md/Brewfile)
+BREWFILE="$REPO/claude-md/Brewfile"
+if [ -f "$BREWFILE" ]; then
+  missing="$(sed -n 's/^brew "\([^"]*\)".*/\1/p' "$BREWFILE" | while read -r f; do
+    brew list --formula "$f" >/dev/null 2>&1 || printf '%s ' "$f"; done)"
+  if [ -z "$missing" ]; then st="${GREEN}all installed${NC}"
+  else st="${YELLOW}missing: ${missing% }${NC} ${DIM}→ brew bundle --file=claude-md/Brewfile${NC}"; fi
+  printf "  %-30s %-9s %-9s %b\n" "CLI tools (Brewfile)" "—" "—" "$st"
+fi
+
 # Skill sections injected into the global CLAUDE.md carry their own marker
 echo
 if [ -f "$CLAUDE/CLAUDE.md" ] && grep -q '^<!-- skill: ' "$CLAUDE/CLAUDE.md" 2>/dev/null; then

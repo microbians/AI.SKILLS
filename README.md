@@ -204,7 +204,7 @@ bash ~/.claude/ship/ship.sh -m "<message>" <path>...   # or --all; run it in the
 
 - **Stage → project check → scrub → commit → push → watch**, stopping at the first failure
 - **`.claude/ship-check.sh`** — the project's own rules (version bumps, files kept out of commits); may rewrite the index
-- **Scrub** of the staged changes: home paths, your git email, keys and tokens, databases, backups, env and memory files, plus the words in `.claude/ship-private.txt`
+- **Scrub** of the staged changes: home paths, your git email, databases, backups, env and memory files, the words in `.claude/ship-private.txt`, and keys and tokens through [`gitleaks`](https://github.com/gitleaks/gitleaks) (required: `brew install gitleaks`)
 - **`deploy-watch.sh`** — every GitHub Actions run of the commit must pass, then the live URL (`.claude/ship.conf`) must answer and show the expected text; also runs alone
 - One last line to act on: `SHIP OK …` or `SHIP FAILED (<step>): …`
 
@@ -695,6 +695,7 @@ Or use the [boilerplate](#boilerplate) to get everything set up at once.
 
 | Date       | Change                                                                                      |
 |------------|---------------------------------------------------------------------------------------------|
+| 2026-12-16 | Ship v1.1.0: the scrub finds keys and tokens with gitleaks and its maintained rules instead of hand-written patterns; no gitleaks refuses the commit. CLAUDE.Global v1.5.5: which CLI tool to reach for (`fd`, `rg`, `yq`, `jq`, `difft`, `hyperfine`, `lnav`), installed together with gitleaks from `claude-md/Brewfile` (`brew bundle --file=claude-md/Brewfile`); `check-versions.sh` lists any that are missing |
 | 2026-12-09 | CLAUDE.Global v1.5.2: scripts are Node or Python, never Perl (not even read-only one-liners); backups of anything on an external disk go to a `backups/` folder at that disk's root, never `~/backups` or inside a repo |
 | 2026-12-04 | CLAUDE.Global v1.5.1: dev servers outlive the session — one `scripts/dev-server.sh start|stop|restart|status|log` per project, any stack, started detached in a session of its own (never a session background task), reusing this project's server, with a watcher that stops it after 30 min with no Claude Code session open in the project |
 | 2026-12-04 | CLAUDE.Global v1.5.0: "Agents" section — agents only when asked; you design, the agent executes; every brief carries the user's words, the standing decisions, first steps, context, a definition of done with no escape hatch, verification and constraints; every delivery is certified against the ask and the code before it is relayed. Behavior rule: every ship/deploy is watched to the end |

@@ -1,0 +1,12 @@
+# CLI tools the global CLAUDE.md tells Claude to reach for, and that ship needs.
+# Install: brew bundle --file=claude-md/Brewfile
+# A tool added here gets its line in CLAUDE.md's "CLI tools installed" rule, and the reverse.
+
+brew "ripgrep"     # rg — search file contents
+brew "fd"          # find files, respects .gitignore
+brew "jq"          # JSON
+brew "yq"          # YAML
+brew "difftastic"  # difft — diff by syntax
+brew "hyperfine"   # time commands: warm-up, median, A/B
+brew "lnav"        # log files, SQL over them
+brew "gitleaks"    # secrets in staged changes (ship's scrub requires it)

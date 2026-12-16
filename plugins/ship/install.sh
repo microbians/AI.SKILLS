@@ -32,7 +32,7 @@ if [ "${1:-}" = "--uninstall" ]; then
   exit 0
 fi
 
-for c in git jq; do command -v "$c" >/dev/null || echo "warning: $c is not installed (needed by ship)"; done
+for c in git jq gitleaks; do command -v "$c" >/dev/null || echo "warning: $c is not installed (needed by ship)"; done
 command -v gh >/dev/null || echo "warning: gh is not installed — deploy-watch will skip CI"
 mkdir -p "$DEST" "$SKILL_DEST"
 cp "$SCRIPT_DIR/src/ship.sh" "$SCRIPT_DIR/src/deploy-watch.sh" "$SCRIPT_DIR/src/ship-scrub.mjs" "$DEST/"

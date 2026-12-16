@@ -1,8 +1,8 @@
 ---
 name: ship
 description: Ship a change in one script run — stage, project checks, personal/secret data scrub, commit, push, then wait for CI and the live site — so the model decides only the paths and the message and is woken once, by the result. Use whenever the user says ship, commit and push, sube, publica, despliega, or a deploy has to be watched.
-version: 1.0.0
-updated: 2026-12-12
+version: 1.1.0
+updated: 2026-12-16
 license: MIT
 metadata:
   type: workflow
@@ -38,8 +38,10 @@ Never commit or push by hand around it, and never repeat its checks by hand.
 2. `.claude/ship-check.sh` at the repo root, when present: the project's own rules (version
    bumps, files kept out of the commit — it may rewrite the index). Non-zero aborts.
 3. `ship-scrub.mjs` over the staged changes: database/backup/env/key/memory files, the home
-   path, your git email, keys and tokens, and the words in `.claude/ship-private.txt`
-   (one per line: private project names, domains, clients).
+   path, your git email, and the words in `.claude/ship-private.txt` (one per line: private
+   project names, domains, clients); keys and tokens through `gitleaks` and its maintained
+   rules. No gitleaks, or a gitleaks error, aborts. A false positive is silenced the gitleaks
+   way: `gitleaks:allow` on the line, or its fingerprint in `.gitleaksignore`.
 4. Commit, push (sets the upstream on a first push).
 5. `deploy-watch.sh`: every GitHub Actions run of the commit must succeed (none within 60 s =
    no CI), then `SHIP_URL` must answer 2xx and contain `SHIP_EXPECT`. Both come from

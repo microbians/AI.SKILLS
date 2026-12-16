@@ -2,7 +2,8 @@
 // ship-scrub — refuses a commit whose staged changes carry personal or secret data.
 //
 // Reads the index (`git diff --cached`), so it judges exactly what the commit will hold:
-// the names of staged files and every ADDED line. Prints `path:line  reason  excerpt`
+// the names of staged files and every ADDED line, and runs gitleaks over the same
+// staged changes for keys and tokens. Prints `path:line  reason  excerpt`
 // per finding and exits 1; prints nothing and exits 0 when the index is clean.
 //
 // Private words of a project (other project names, private domains, client names) go in
@@ -26,14 +27,9 @@ const FILE_RULES = [
   [/\.(pem|p12|key)$/i, 'key file'],
 ];
 
-// Added lines that never belong in a commit.
+// Added lines that never belong in a commit. Secrets (keys, tokens) are gitleaks' job, below.
 const LINE_RULES = [
   [new RegExp(escape(homedir()) + '(?=/|\\b)'), 'absolute home path'],
-  [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, 'private key'],
-  [/\bAKIA[0-9A-Z]{16}\b/, 'AWS key'],
-  [/\b(?:sk|rk)-(?:ant-|proj-)?[A-Za-z0-9_-]{24,}/, 'API key'],
-  [/\bgh[pousr]_[A-Za-z0-9]{30,}/, 'GitHub token'],
-  [/\bxox[abpr]-[A-Za-z0-9-]{10,}/, 'Slack token'],
 ];
 let email = '';
 try { email = git('config', 'user.email').trim(); } catch { /* no identity configured */ }
@@ -67,6 +63,19 @@ for (const row of git('diff', '--cached', '-U0', '--no-color', '--no-ext-diff', 
     }
     line++;
   }
+}
+
+// Secrets: gitleaks over the staged changes, with its maintained rule set. A false positive is
+// silenced the gitleaks way: `gitleaks:allow` on the line or a `.gitleaksignore` fingerprint.
+// Fails closed: no gitleaks, or a gitleaks error, refuses the commit.
+try {
+  execFileSync('gitleaks', ['git', '--pre-commit', '--staged', '--no-banner', '--redact', '--log-level', 'error',
+    '--report-format', 'json', '--report-path', '-', root], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+} catch (e) {
+  if (e.code === 'ENOENT') findings.push('gitleaks is not installed (brew install gitleaks)');
+  else if (e.status === 1 && e.stdout) {
+    for (const leak of JSON.parse(e.stdout)) findings.push(`${leak.File}:${leak.StartLine}  secret (${leak.RuleID})`);
+  } else findings.push(`gitleaks failed: ${(e.stderr || e.message).trim()}`);
 }
 
 if (findings.length) {

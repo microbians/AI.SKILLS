@@ -39,6 +39,16 @@ The two pointer sections in `CLAUDE.md` reference skills that must also be insta
 
 If the skills are missing, the `STRICTLY follow the X skill` lines in `CLAUDE.md` won't resolve to anything and the relevant rules will be lost.
 
+### Required CLI tools
+
+The "CLI tools installed" rule tells Claude to use `rg`, `fd`, `jq`, `yq`, `difft`, `hyperfine` and `lnav`, and ship's scrub needs `gitleaks`. They are listed in [`Brewfile`](Brewfile):
+
+```bash
+brew bundle --file=claude-md/Brewfile
+```
+
+`check-versions.sh` reports any that are missing. A tool added to the Brewfile gets its line in that rule, and the reverse.
+
 ## Updating
 
 When the canonical global `CLAUDE.md` changes:
