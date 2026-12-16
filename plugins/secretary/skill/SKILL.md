@@ -2,8 +2,8 @@
 name: secretary
 description: AI-powered context persistence for Claude Code — keeps ONE flat index per project (no memory types) plus conversation summaries, via local LLM hooks and SQLite. Use whenever the user mentions remembering/forgetting something, taking notes, or asks recall questions ("recuerda que...", "olvida que...", "anota...", "borra la nota...", "avísame...", "recuérdame...", "cancela el recordatorio...", "qué recuerdas?", "muestra mis notas", "show my reminders", "remember that...", "forget...", "take note...", "remind me...", "do you remember...?"). Runs entirely in background via hooks; this skill defines the behavior rules and recall commands Claude must follow when interacting with it.
 argument-hint: "[ai [local | apple | claude [model] [--account <name | email | folder>]] | account <name | email | folder> | trim]"
-version: 2.30.0
-updated: 2026-12-14
+version: 2.31.0
+updated: 2026-12-16
 license: MIT
 ---
 
@@ -25,6 +25,7 @@ A local-LLM secretary that auto-summarizes the conversation, captures anything t
 - **`/secretary limit [off|on|<K>]`** (or "salta el límite", "quita el límite del secretary", "vuelve a poner el límite", "pon el límite a 300"): run `node ~/.claude/the-secretary/summarize.mjs limit [off|on|<K>]` and reply with its output line only. For the current session only: `off` skips the context clear limit (no trim, no relaunch, no `/clear` advice), `on` goes back to the default, a number sets it in thousands of tokens (`300` = 300K); no arg shows it.
 - **`/trim`** (alias `recorta`) and **`/clean`** (alias `limpia`): handled by the UserPromptSubmit hook. Under the `secretary` launcher `/trim` stops Claude, lists the session's prompts in the terminal (↑↓, Enter, Esc) and cuts everything before the one chosen; `/clean` cuts to the last half of the context limit. Both then resume the session. Never reach you; if they do, tell the user to start Claude with `secretary`.
 - **`/secretary account <name>`** (alias `cuenta`): handled by the UserPromptSubmit hook, which reopens the session under that account (only under the `secretary` launcher) and shows its own line. Never reaches you; if it does, tell the user to start Claude with `secretary`.
+- **Plan usage.** At 95% of the 5-hour or 7-day usage a `## ⏳ The Secretary` notice gives the percentage and the reset time. Write down what is done and what is next, then keep working: Claude Code waits for the reset and continues a turn the limit cut (`autoContinueAtUsageLimit`, on by default), never one that ended on its own. Asked to work through the night or to go on after the reset, do not answer that you cannot: say that it continues by itself while the session stays open.
 - **`/secretary status`** (or "estado del secretary"): run `node ~/.claude/the-secretary/summarize.mjs status` and show its output as is.
 - **`/secretary summary|resumen|diario [fecha]`** (or "qué hice esta semana", "diario del mes pasado"): run `node ~/.claude/the-secretary/summarize.mjs summary [fecha]` (the date words as given: `ayer`, `la semana pasada`, `en octubre`…; none = last 7 days) and show its output as is. No AI call: it reads the handoffs.
 - **`/secretary recall decisiones|reglas|pendiente|hecho`** (or "qué decidimos", "qué reglas hay", "qué queda pendiente"): run `echo '{"cwd":"'$(pwd)'"}' | node ~/.claude/the-secretary/summarize.mjs recall <filter>` and show its output as is. English works too: `decisions`, `rules`, `pending`, `done`.

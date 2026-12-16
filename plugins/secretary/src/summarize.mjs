@@ -26,7 +26,7 @@ import { join, basename, dirname } from 'path';
 import { homedir, tmpdir } from 'os';
 import { createHash } from 'crypto';
 import { createRequire } from 'module';
-import { execSync, execFile, execFileSync } from 'child_process';
+import { execSync, execFile, execFileSync, spawn } from 'child_process';
 import http from 'http';
 import { foldAccents, ftsPrefixQuery, ftsPhrase } from './search.mjs';
 
@@ -1253,7 +1253,7 @@ function latestOtherTranscriptId(dir, sessionId) {
 const STATUS_EVENT_SECONDS = 15;
 
 function statusEventPath(sessionId) {
-  return join(tmpdir(), `secretary-event-${String(sessionId).replace(/[^\w-]/g, '_')}`);
+  return sessionTmpPath('event', sessionId);
 }
 
 function writeStatusEvent(sessionId, message) {
@@ -1267,6 +1267,100 @@ function readStatusEvent(sessionId) {
     const [at, ...message] = readFileSync(statusEventPath(sessionId), 'utf-8').split('|');
     return Date.now() - Number(at) < STATUS_EVENT_SECONDS * 1000 ? message.join('|') : '';
   } catch { return ''; }
+}
+
+// ═══════════════════ PLAN USAGE ═══════════════════
+
+// Only the status line receives the plan usage (`rate_limits`: 5 h and 7 d windows,
+// `used_percentage` and `resets_at` in unix seconds), so it stores the session's
+// latest and the hooks read it from there. One file per session.
+const USAGE_WARN_PERCENT = 95;
+const USAGE_WINDOWS = { five_hour: '5 horas', seven_day: '7 días' };
+// Longest wait the Mac is kept awake for: a 5 h window, never a weekly one.
+const AWAKE_MAX_SECONDS = 6 * 3600;
+
+const sessionTmpPath = (kind, sessionId) => join(tmpdir(), `secretary-${kind}-${String(sessionId).replace(/[^\w-]/g, '_')}`);
+const nowSeconds = () => Date.now() / 1000;
+
+function writeUsage(sessionId, rateLimits) {
+  if (!sessionId || !rateLimits) return;
+  const path = sessionTmpPath('usage', sessionId);
+  const next = JSON.stringify(rateLimits);
+  try { if (readFileSync(path, 'utf-8') === next) return; } catch { /* first write */ }
+  try { writeFileSync(path, next, 'utf-8'); } catch { /* ignore */ }
+}
+
+// True the first time it is asked for this session, kind and reset: the status line
+// runs every second and hooks run in parallel, so the file's creation decides.
+function firstTimeForReset(kind, sessionId, resetsAt) {
+  try { writeFileSync(sessionTmpPath(`${kind}-${resetsAt}`, sessionId), '', { flag: 'wx' }); return true; } catch { return false; }
+}
+
+// Claude Code's own "Continue automatically at usage limit" setting: it resumes the
+// turn the limit cut, and is on unless the user settings turn it off. Secretary never
+// resumes it itself, or the turn would run twice.
+function continuesAtReset() {
+  const dir = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
+  try { return JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf-8')).autoContinueAtUsageLimit !== false; } catch { return true; }
+}
+
+// `00:20`, with the day in front when it is not within the next 24 hours.
+function resetTime(resetsAt) {
+  const at = new Date(resetsAt * 1000);
+  const time = at.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+  if (resetsAt - nowSeconds() < 24 * 3600) return time;
+  return `${at.toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric' })} ${time}`;
+}
+
+/**
+ * Text that tells Claude the plan usage is about to run out, once per window and
+ * reset; '' otherwise. It asks for the state in writing but not to stop: Claude Code
+ * only continues a turn that the limit cut, never one that ended on its own.
+ */
+function usageNotice({ session_id, agent_id }) {
+  if (!session_id || agent_id) return ''; // a subagent's tool call: the main thread must get it
+  let usage;
+  try { usage = JSON.parse(readFileSync(sessionTmpPath('usage', session_id), 'utf-8')); } catch { return ''; }
+  const spent = Object.entries(USAGE_WINDOWS)
+    .map(([key, name]) => ({ key, name, ...usage[key] }))
+    .filter(w => w.used_percentage >= USAGE_WARN_PERCENT && w.resets_at > nowSeconds())
+    .filter(w => firstTimeForReset(`usage-told-${w.key}`, session_id, w.resets_at));
+  if (!spent.length) return '';
+  const windows = spent.map(w => `${Math.round(w.used_percentage)}% de la cuota de ${w.name}, se reinicia a las ${resetTime(w.resets_at)}`).join('; ');
+  const next = continuesAtReset()
+    ? 'Si la cuota corta el turno, Claude Code espera al reinicio y lo continúa solo, siempre que la sesión siga abierta. '
+      + 'No termines el turno por esto: un turno que acaba por sí mismo no se retoma.'
+    : 'Si la cuota corta el turno, no continuará solo: lo retomará el usuario.';
+  return `## ⏳ The Secretary: ${windows}\n\n`
+    + `Deja escrito ya qué está hecho y qué sigue (en el archivo de tareas del proyecto, si lo hay) y continúa en pasos cortos que no dejen nada a medias. ${next}\n\n`;
+}
+
+/**
+ * The reset (unix seconds) a session stopped by the usage limit waits for, or 0.
+ * Claude Code records the refusal as the last message, with `quotaLimits`; any
+ * later message means the session moved on.
+ */
+function usageStop(transcriptPath) {
+  const lines = lastTranscriptLines(transcriptPath);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!/"type":"(?:user|assistant)"/.test(lines[i])) continue;
+    let entry;
+    try { entry = JSON.parse(lines[i]); } catch { continue; }
+    if (entry.isSidechain || !['user', 'assistant'].includes(entry.type)) continue;
+    const resetsAt = entry.error === 'rate_limit' && entry.quotaLimits?.status === 'rejected' ? entry.quotaLimits.resetsAt : 0;
+    return resetsAt > nowSeconds() ? resetsAt : 0;
+  }
+  return 0;
+}
+
+// Keeps the Mac from idle sleep until just after the reset, or until the session
+// closes: after a long sleep Claude Code waits for an Enter instead of continuing. Closing the lid on battery still sleeps it.
+function stayAwakeUntil(resetsAt, sessionId) {
+  const wait = Math.ceil(resetsAt - nowSeconds());
+  if (process.platform !== 'darwin' || wait > AWAKE_MAX_SECONDS) return;
+  const pid = liveSessionRecords().find(r => r.sessionId === sessionId)?.pid;
+  if (!pid || !firstTimeForReset('awake', sessionId, resetsAt)) return;
+  spawn('/usr/bin/caffeinate', ['-i', '-t', String(wait + 300), '-w', String(pid)], { detached: true, stdio: 'ignore' }).unref();
 }
 
 // ═══════════════════ TRANSCRIPT PARSING ═══════════════════
@@ -4094,6 +4188,8 @@ async function userPromptHook(hookInput) {
     );
   }
 
+  process.stdout.write(usageNotice(hookInput));
+
   // ── Fresh-context watermark check ──
   // If summaries landed AFTER the session's restore (e.g. previous session's
   // tail finished summarizing post-/clear), inject a notice with the new content
@@ -4411,6 +4507,14 @@ function handoffStatus(statusInput) {
     parts.push(`${bar} ${paint(color, `${kilo(tokens)}/${off ? 'off' : kilo(clear)}${hint}`)}`);
   }
   parts.push(...statusDetails(statusInput));
+  writeUsage(session_id, statusInput.rate_limits);
+  const stopped = usageStop(transcript_path);
+  if (stopped) {
+    const continues = continuesAtReset();
+    if (continues) stayAwakeUntil(stopped, session_id);
+    // First after the context bar: the end of a long line is what the terminal cuts.
+    parts.splice(1, 0, paint(STATUS_PALETTE.warn, `⏸ ${continues ? 'sigue a las' : 'cuota hasta las'} ${resetTime(stopped)}`));
+  }
   const event = readStatusEvent(session_id);
   if (event) parts.push(event);
   const label = jobs.length ? secretaryLabel('indexing', jobs[0].name) : secretaryLabel(level);
@@ -4606,14 +4710,10 @@ function trimIfOverLimit(hookInput) {
   return trimSession(hookInput, limits.keep);
 }
 
-/**
- * Context size of the session's last main-thread request, from the `usage`
- * the transcript records for it: everything sent (fresh + cache read + cache
- * write). Reads only the transcript's tail, since the status line runs every
- * second. Returns 0 when unknown.
- */
-function contextTokens(transcriptPath) {
-  if (!transcriptPath || !existsSync(transcriptPath)) return 0;
+// The last lines of a transcript (its final 512 KB): the status line reads them
+// every second, so never the whole file. [] when there is none.
+function lastTranscriptLines(transcriptPath) {
+  if (!transcriptPath || !existsSync(transcriptPath)) return [];
   let fd;
   try {
     fd = openSync(transcriptPath, 'r');
@@ -4621,21 +4721,30 @@ function contextTokens(transcriptPath) {
     const len = Math.min(size, 512 * 1024);
     const buf = Buffer.alloc(len);
     readSync(fd, buf, 0, len, size - len);
-    const lines = buf.toString('utf8').split('\n');
-    for (let i = lines.length - 1; i >= 0; i--) {
-      if (!lines[i].includes('"usage"')) continue;
-      let entry;
-      try { entry = JSON.parse(lines[i]); } catch { continue; }
-      const u = entry.message?.usage;
-      if (!u || entry.isSidechain) continue;
-      return (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
-    }
-    return 0;
+    return buf.toString('utf8').split('\n');
   } catch {
-    return 0;
+    return [];
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
+}
+
+/**
+ * Context size of the session's last main-thread request, from the `usage`
+ * the transcript records for it: everything sent (fresh + cache read + cache
+ * write). Returns 0 when unknown.
+ */
+function contextTokens(transcriptPath) {
+  const lines = lastTranscriptLines(transcriptPath);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].includes('"usage"')) continue;
+    let entry;
+    try { entry = JSON.parse(lines[i]); } catch { continue; }
+    const u = entry.message?.usage;
+    if (!u || entry.isSidechain || entry.isApiErrorMessage) continue; // an API error records zeros
+    return (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+  }
+  return 0;
 }
 
 // Claude Code's folders: the account's (CLAUDE_CONFIG_DIR) and ~/.claude, where
@@ -5209,7 +5318,12 @@ async function main() {
 
   try {
     switch (command) {
-      case 'incremental': await incremental(hookInput); break;
+      case 'incremental': {
+        const notice = usageNotice(hookInput);
+        if (notice) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: notice } }));
+        await incremental(hookInput);
+        break;
+      }
       case 'compact': await compact(hookInput); break;
       case 'restore': await restore(hookInput); break;
       case 'force':

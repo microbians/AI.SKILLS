@@ -242,6 +242,16 @@ The status line starts with a small face and `Secretary`. The face blinks every 
 ( ∵ᴖ ᴗ ᴖ∵ ) Secretary █░░░░░░░│░░░░░░░░   56K/500K · Opus 5.5 medium · █░░░░ 12% ▒▓██░ 78% · work
 ```
 
+### Overnight sessions: the usage limit (v2.31.0)
+
+When the plan's usage limit cuts a turn, Claude Code waits in the open session and continues it after the reset ([`autoContinueAtUsageLimit`](https://code.claude.com/docs/en/interactive-mode#wait-for-a-usage-limit-to-reset), on unless `~/.claude/settings.json` sets it to `false`). The Secretary never resumes the session itself; it adds what that wait lacks:
+
+- **Claude knows the usage.** Claude Code gives the percentage and the reset time only to the status line, which stores them per session. At 95% of the 5-hour or 7-day usage, the next prompt or tool call tells Claude, once per reset: write down what is done and what is next, and keep going in short steps. It is told not to stop, because a turn that ends on its own is not continued.
+- **The status line shows the wait**: `⏸ sigue a las 00:20`, or `⏸ cuota hasta las 00:20` when the setting is off.
+- **The Mac stays awake** (macOS): `caffeinate` runs until five minutes after the reset or until the session closes, because after about 30 minutes asleep Claude Code waits for an Enter. Only for waits of up to 6 hours, so never for a weekly limit, and only while the setting is on. Closing the lid on battery still sleeps it.
+
+Claude Code's own limits apply: the session must stay open, a permission prompt still stops it, and it continues at most three times in a row without a prompt from you.
+
 ## How it works
 
 1. **PostToolUse hook** — On every tool call, scans user messages for secretary orders (save / forget) via regex. Every N calls (default: 15), summarizes conversation via local LLM.
@@ -680,6 +690,7 @@ TheSecretary/
 
 | Version | Date | Change |
 |---|---|---|
+| 2.31.0 | 2026-12-16 | Overnight sessions: at 95% of the 5 h or 7 d usage Claude is told, once per reset, to write down the state and keep going; while the limit holds the session the status line shows `⏸ sigue a las 00:20` and `caffeinate` keeps the Mac awake, so Claude Code's own `autoContinueAtUsageLimit` can continue the turn |
 | 2.30.0 | 2026-12-14 | A renamed or moved project keeps its memory: on open, stored paths outside the root that no longer exist are rewritten to the new root (summaries, turns and image paths), Claude Code's transcripts move to the new projects folder, and session start says so once (`📦 Proyecto renombrado`). A path that still exists is a copy and is left alone |
 | 2.29.3 | 2026-12-12 | The handoff is written only when its input changed: Stop fires after every reply and SessionEnd once more at close, each reading the whole transcript, and the same input yields the same handoff — the local model is no longer woken for it. The unused LLM intent classifier is gone (the regex one is the only one) |
 | 2.29.2 | 2026-12-11 | `send` names each open session of the target project with its start age ("started 52m ago"): session names repeat across projects, so the SendMessage target is the ListAgents row with that name AND that age |
