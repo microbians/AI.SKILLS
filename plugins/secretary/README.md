@@ -690,6 +690,7 @@ TheSecretary/
 
 | Version | Date | Change |
 |---|---|---|
+| 2.31.1 | 2026-12-16 | The wait for the usage limit is also seen after a local command: the menu that chooses the wait (`/rate-limit-options`) leaves its own lines after the refusal |
 | 2.31.0 | 2026-12-16 | Overnight sessions: at 95% of the 5 h or 7 d usage Claude is told, once per reset, to write down the state and keep going; while the limit holds the session the status line shows `⏸ sigue a las 00:20` and `caffeinate` keeps the Mac awake, so Claude Code's own `autoContinueAtUsageLimit` can continue the turn |
 | 2.30.0 | 2026-12-14 | A renamed or moved project keeps its memory: on open, stored paths outside the root that no longer exist are rewritten to the new root (summaries, turns and image paths), Claude Code's transcripts move to the new projects folder, and session start says so once (`📦 Proyecto renombrado`). A path that still exists is a copy and is left alone |
 | 2.29.3 | 2026-12-12 | The handoff is written only when its input changed: Stop fires after every reply and SessionEnd once more at close, each reading the whole transcript, and the same input yields the same handoff — the local model is no longer woken for it. The unused LLM intent classifier is gone (the regex one is the only one) |

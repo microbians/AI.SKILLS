@@ -1338,7 +1338,8 @@ function usageNotice({ session_id, agent_id }) {
 /**
  * The reset (unix seconds) a session stopped by the usage limit waits for, or 0.
  * Claude Code records the refusal as the last message, with `quotaLimits`; any
- * later message means the session moved on.
+ * later message means the session moved on, except what a local command such as
+ * /rate-limit-options leaves behind.
  */
 function usageStop(transcriptPath) {
   const lines = lastTranscriptLines(transcriptPath);
@@ -1347,6 +1348,8 @@ function usageStop(transcriptPath) {
     let entry;
     try { entry = JSON.parse(lines[i]); } catch { continue; }
     if (entry.isSidechain || !['user', 'assistant'].includes(entry.type)) continue;
+    const content = entry.message?.content;
+    if (typeof content === 'string' && !stripNoise(content)) continue;
     const resetsAt = entry.error === 'rate_limit' && entry.quotaLimits?.status === 'rejected' ? entry.quotaLimits.resetsAt : 0;
     return resetsAt > nowSeconds() ? resetsAt : 0;
   }
