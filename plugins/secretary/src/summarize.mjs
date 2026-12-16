@@ -21,7 +21,7 @@
  * Reads hook JSON from stdin.
  */
 
-import { readFileSync, existsSync, mkdirSync, writeFileSync, appendFileSync, readdirSync, statSync, unlinkSync, rmSync, openSync, readSync, closeSync, fstatSync, utimesSync, realpathSync } from 'fs';
+import { readFileSync, existsSync, mkdirSync, writeFileSync, appendFileSync, readdirSync, statSync, unlinkSync, rmSync, rmdirSync, renameSync, openSync, readSync, closeSync, fstatSync, utimesSync, realpathSync } from 'fs';
 import { join, basename, dirname } from 'path';
 import { homedir, tmpdir } from 'os';
 import { createHash } from 'crypto';
@@ -467,6 +467,67 @@ function migrateFromGlobalDb(db, root) {
   } catch { /* best effort */ }
 }
 
+// Claude Code's transcript folder name for a path: every non-alphanumeric run
+// becomes one dash (/Users/x/Code/LAB.Foo -> -Users-x-Code-LAB-Foo).
+const transcriptSlug = (dir) => dir.replace(/[^a-zA-Z0-9]+/g, '-');
+
+// A renamed or moved project carries its DB, but every row still names the old
+// path, so projectTreeClause no longer finds them. A stored path that is outside
+// the root AND gone from disk is an old name of this project (one that still
+// exists is a copy, left alone). Each old root is rewritten to the current one
+// in summaries and turns (image paths in turns included), Claude Code's
+// transcripts move to the new folder, and a notice waits in `state` for restore.
+const RENAME_NOTICE_KEY = 'renamed-from';
+
+function adoptRenamedProject(db, root) {
+  if (isLinkedDataDir(root)) return;
+  try {
+    const dirs = db.prepare(`
+      SELECT project_dir FROM main.summaries UNION SELECT project_dir FROM main.turns
+    `).all().map((r) => r.project_dir)
+      .filter((d) => d && d.startsWith('/') && d !== root && !d.startsWith(root + '/') && !existsSync(d));
+    const oldRoots = dirs.filter((d) => !dirs.some((o) => d.startsWith(o + '/')));
+    if (!oldRoots.length) return;
+
+    db.transaction(() => {
+      for (const old of oldRoots) {
+        const rewrite = `project_dir = ? || substr(project_dir, ?) WHERE project_dir = ? OR project_dir LIKE ? ESCAPE '\\'`;
+        const args = [root, old.length + 1, old, escapeLike(old) + '/%'];
+        db.prepare(`UPDATE main.summaries SET ${rewrite}`).run(...args);
+        db.prepare(`UPDATE main.turns SET ${rewrite}`).run(...args);
+        db.prepare(`UPDATE main.turns SET body = replace(body, ?, ?) WHERE instr(body, ?) > 0`)
+          .run(`[imagen: ${old}/`, `[imagen: ${root}/`, `[imagen: ${old}/`);
+      }
+      db.prepare(`INSERT OR REPLACE INTO main.state (key, value, updated_at) VALUES (?, ?, datetime('now'))`)
+        .run(RENAME_NOTICE_KEY, JSON.stringify(oldRoots));
+    })();
+
+    for (const base of claudeDirs()) {
+      const to = join(base, 'projects', transcriptSlug(root));
+      for (const old of oldRoots) {
+        const from = join(base, 'projects', transcriptSlug(old));
+        if (!existsSync(from)) continue;
+        mkdirSync(to, { recursive: true });
+        for (const entry of readdirSync(from)) {
+          if (!existsSync(join(to, entry))) renameSync(join(from, entry), join(to, entry));
+        }
+        try { rmdirSync(from); } catch { /* something left behind with a clashing name */ }
+      }
+    }
+    process.stderr.write(`[secretary] Project renamed: ${oldRoots.join(', ')} → ${root}\n`);
+  } catch (err) {
+    process.stderr.write(`[secretary] Rename adoption failed: ${err.message}\n`);
+  }
+}
+
+// The rename notice, once: restore shows it and drops it.
+function takeRenameNotice(db) {
+  const row = db.prepare('SELECT value FROM main.state WHERE key = ?').get(RENAME_NOTICE_KEY);
+  if (!row) return null;
+  db.prepare('DELETE FROM main.state WHERE key = ?').run(RENAME_NOTICE_KEY);
+  return JSON.parse(row.value);
+}
+
 // Empties the global DB of per-project rows in one pass, instead of waiting for
 // each project to be opened. Every project's items are moved into that project's
 // own DB (created if needed) and deleted from the global one, so a project stays
@@ -551,6 +612,7 @@ function openDb(cwd) {
       ensureSchema(db, 'g');
       db._hasProject = true;
       migrateFromGlobalDb(db, root);
+      adoptRenamedProject(db, root);
       purgeExpired(db);
       purgeExpired(db, 'g');
       db.exec(`CREATE TEMP VIEW IF NOT EXISTS all_items AS
@@ -2745,14 +2807,20 @@ async function restore(hookInput) {
       }
     }
 
+    const renamedFrom = takeRenameNotice(db);
+    const renameNotice = renamedFrom
+      ? `## 📦 Proyecto renombrado\n\n_Díselo al usuario en tu primera respuesta, en una línea._\n\nLa memoria de ${renamedFrom.map((p) => `\`${p}\``).join(', ')} pasa a \`${projectRoot}\`: entradas del índice y transcripciones de Claude Code movidas a la ruta nueva.\n\n`
+      : '';
+
     const hasAnything = summaries.length > 0 || savedItems.length > 0;
     if (!hasAnything) {
+      if (renameNotice) process.stdout.write(renameNotice);
       process.stderr.write('☑ Session memory: no previous context found\n');
       return;
     }
 
     // ── Build output ──
-    let output = '';
+    let output = renameNotice;
 
     // Reminders due today or earlier stay on top until the user drops them
     // ("ya hice…", "cancela el recordatorio…").
@@ -3867,10 +3935,7 @@ function mergeTrimmedTranscript(path) {
 
 async function cmdIndexTurns(progress) {
   const cwd = process.cwd();
-  // Claude Code slugifies the project path by replacing every non-alphanumeric run
-  // (separators, dots, spaces) with a single dash: /Users/x/Code/LAB.Foo -> -Users-x-Code-LAB-Foo
-  const slug = cwd.replace(/[^a-zA-Z0-9]+/g, '-');
-  const projectsDir = join(homedir(), '.claude', 'projects', slug);
+  const projectsDir = join(homedir(), '.claude', 'projects', transcriptSlug(cwd));
 
   if (!existsSync(projectsDir)) {
     process.stdout.write(`No transcripts found for this project (${projectsDir})\n`);

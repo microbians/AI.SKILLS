@@ -680,6 +680,7 @@ TheSecretary/
 
 | Version | Date | Change |
 |---|---|---|
+| 2.30.0 | 2026-12-14 | A renamed or moved project keeps its memory: on open, stored paths outside the root that no longer exist are rewritten to the new root (summaries, turns and image paths), Claude Code's transcripts move to the new projects folder, and session start says so once (`📦 Proyecto renombrado`). A path that still exists is a copy and is left alone |
 | 2.29.3 | 2026-12-12 | The handoff is written only when its input changed: Stop fires after every reply and SessionEnd once more at close, each reading the whole transcript, and the same input yields the same handoff — the local model is no longer woken for it. The unused LLM intent classifier is gone (the regex one is the only one) |
 | 2.29.2 | 2026-12-11 | `send` names each open session of the target project with its start age ("started 52m ago"): session names repeat across projects, so the SendMessage target is the ListAgents row with that name AND that age |
 | 2.29.1 | 2026-12-10 | `/clean` also reopens a session whose file an earlier trim already cut: claude still held the whole context in memory, and the hook answered "nothing to trim" without reopening |

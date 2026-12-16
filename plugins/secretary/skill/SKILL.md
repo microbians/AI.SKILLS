@@ -2,8 +2,8 @@
 name: secretary
 description: AI-powered context persistence for Claude Code — keeps ONE flat index per project (no memory types) plus conversation summaries, via local LLM hooks and SQLite. Use whenever the user mentions remembering/forgetting something, taking notes, or asks recall questions ("recuerda que...", "olvida que...", "anota...", "borra la nota...", "avísame...", "recuérdame...", "cancela el recordatorio...", "qué recuerdas?", "muestra mis notas", "show my reminders", "remember that...", "forget...", "take note...", "remind me...", "do you remember...?"). Runs entirely in background via hooks; this skill defines the behavior rules and recall commands Claude must follow when interacting with it.
 argument-hint: "[ai [local | apple | claude [model] [--account <name | email | folder>]] | account <name | email | folder> | trim]"
-version: 2.29.3
-updated: 2026-12-12
+version: 2.30.0
+updated: 2026-12-14
 license: MIT
 ---
 
@@ -31,6 +31,7 @@ A local-LLM secretary that auto-summarizes the conversation, captures anything t
 - **`/secretary export [file]`** / **`/secretary import <file>`**: run `node ~/.claude/the-secretary/summarize.mjs export [file]` (default `./secretary-notes.md`) or `node ~/.claude/the-secretary/summarize.mjs import <file>` and reply with its output line only.
 - **`/secretary send <project> <message>`** (or "avisa a <proyecto> de que…", "dile a <proyecto> que…", "tell <project> that…"): run `node ~/.claude/the-secretary/summarize.mjs send <project> "<message>"` with the message written self-contained (what was solved, where, what the other project must change). `<project>` is a folder name or path; no match lists the known projects — ask which. The message becomes a ⏰ reminder in that project, shown once. If the output lists open sessions there, also `SendMessage` each one the same message so it acts now — to the `ListAgents` row with that name AND that "started N ago" (`name [ref]`); names repeat across projects, so never by name alone. Reply with one line.
 - **`📨 De <project>:`** items are messages from another project: treat them like any ⏰ reminder, and drop them once handled.
+- **`## 📦 Proyecto renombrado`** at session start: tell the user in one line that the memory moved from the old path to the new one.
 - **`## ⏰ Avisos pendientes`** at session start: tell the user each one in one line in your first reply. They stay until the user drops them ("ya hice…", "cancela el recordatorio…").
 
 ## Recall commands (run on user request)
@@ -94,6 +95,8 @@ hit shows one and the answer may be in the picture, open that path with Read.
 ## Scope
 
 By default saved items are **per-project**: stored in the project's own `<projectRoot>/.claude/the-secretary/` (DB + bullets cache), so memory travels with the folder if you copy it elsewhere. The "global" modifier makes items cross-project (stored in the global DB). Items appear tagged `[global]` when shown.
+
+**Renamed or moved project:** the DB travels with the folder but its rows still name the old path. On the next open, every stored path outside the project root that no longer exists on disk is taken as an old name of the project: its rows (and image paths in turns) are rewritten to the new root and Claude Code's transcripts move to the new `~/.claude/projects/<slug>` folder. A path that still exists is a copy and is left alone. Session start then shows `## 📦 Proyecto renombrado` — tell the user in one line.
 
 ## Configuration
 
