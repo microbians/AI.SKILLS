@@ -105,6 +105,12 @@ if [ "$1" = "--uninstall" ]; then
   rm -f "$HOME/.claude/commands/trim.md" "$HOME/.claude/commands/clean.md"
   info "Removed $SKILL_DEST"
 
+  # Remove the launcher link (never someone else's `secretary`)
+  if [ "$(readlink "$HOME/.local/bin/secretary")" = "$DEST/secretary.mjs" ]; then
+    rm -f "$HOME/.local/bin/secretary"
+    info "Removed ~/.local/bin/secretary"
+  fi
+
   # Remove directories (current + legacy)
   rm -rf "$DEST"
   info "Removed $DEST"
@@ -338,6 +344,7 @@ info "Verifying installation..."
 [ -f "$DEST/start-llm.sh" ] || error "start-llm.sh not found"
 [ -f "$DEST/config.json" ] || error "config.json not found"
 [ -d "$DEST/node_modules/better-sqlite3" ] || error "better-sqlite3 not installed"
+[ -x "$HOME/.local/bin/secretary" ] || error "~/.local/bin/secretary is missing or does not point to an executable launcher"
 
 echo '{}' | node "$DEST/summarize.mjs" incremental 2>/dev/null
 info "Secretary script works."
