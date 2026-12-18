@@ -330,6 +330,7 @@ section.part { padding: clamp(64px, 9vw, 128px) var(--gutter) 0; }
 .statusline .face { color: #e8893a; } .statusline .bar { color: #b9aca0; } .statusline .fill { color: #e8893a; }
 .statusline .mark { color: #f1e6c8; } .statusline .yel { color: #e9c14a; }
 .statusline .index { color: #7fa9c9; } .statusline .index-track { color: #34424e; }
+.statusline .sync { color: #d9a06b; } .statusline b { color: #e9e0d4; } .statusline .dim { opacity: .6; }
 .caption { margin: 8px 0 0; font-size: 13.5px; color: var(--on-enamel-2); }
 
 /* travels with the folder */
@@ -526,6 +527,10 @@ footer.foot a { color: var(--on-enamel); }
       </div>
       <pre class="statusline" aria-label="Status line example"><span class="face">( ∵ᴖ ᴗ ᴖ∵ )</span> Secretary <span class="fill">█</span><span class="bar">░░░░░░░</span><span class="mark">│</span><span class="bar">░░░░░░░░</span>   56K/500K · Opus 5.5 medium · <span class="fill">█</span>░░░░ 12% <span class="yel">▒▓██</span>░ 78% · work</pre>
       <p class="caption">The status line: a desk clerk who blinks, the context used against the trim limit, the model, and your plan usage. Past the limit, Claude started as <code>secretary</code> shows <code>/clean</code>, which drops the oldest topics and reopens the session when you send it; <code>/trim</code> lists your prompts in the terminal so you pick where the conversation starts.</p>
+      <pre class="statusline" aria-label="Status line while two shells run"><span class="face">( ∵ᴖ ᴗ ᴖ∵ )</span> Secretary <span class="fill">██</span><span class="bar">░░░░░░</span><span class="mark">│</span><span class="bar">░░░░░░░░</span>  118K/500K · Opus 5.5 medium · work
+  <span class="sync">▶</span> <b>Run test suite</b> <span class="dim">✓ 214 passed, 3 running</span>
+  <span class="sync">▶</span> <b>Build the release DMG</b> <span class="dim">notarizing… status: In Progress</span></pre>
+      <p class="caption">While shell commands run, each gets a row under the status line: its description and the last line it printed. The row goes when the command ends.</p>
     </div>
   </section>
 

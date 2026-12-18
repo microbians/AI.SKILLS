@@ -21,7 +21,7 @@
  * Reads hook JSON from stdin.
  */
 
-import { readFileSync, existsSync, mkdirSync, writeFileSync, appendFileSync, readdirSync, statSync, unlinkSync, rmSync, rmdirSync, renameSync, openSync, readSync, closeSync, fstatSync, utimesSync, realpathSync } from 'fs';
+import { readFileSync, existsSync, mkdirSync, writeFileSync, appendFileSync, readdirSync, statSync, lstatSync, unlinkSync, rmSync, rmdirSync, renameSync, openSync, readSync, closeSync, fstatSync, utimesSync, realpathSync } from 'fs';
 import { join, basename, dirname } from 'path';
 import { homedir, tmpdir } from 'os';
 import { createHash } from 'crypto';
@@ -4487,6 +4487,62 @@ function jobBar({ fraction, color, track }) {
   return `${statusBar(fraction, STATUS_BAR_CELLS, color, null, track)} ${paint(color, `${Math.round(fraction * 100)}%`)}`;
 }
 
+/**
+ * Shell commands of this session still running, each `{ name, last }`: its description
+ * and the last line it printed. Claude Code writes every Bash command's output to
+ * `<tmp>/claude-<uid>/<project slug>/<session>/tasks/<id>.output`. A foreground
+ * command's file is deleted when it ends; a background one's stays, and its end is
+ * the `<task-id>` of a task notification in the transcript. Subagents are symlinks there.
+ */
+function runningShells({ session_id, transcript_path, scratchpad_dir }) {
+  if (!session_id || !transcript_path) return [];
+  const base = scratchpad_dir?.includes('/s/') ? scratchpad_dir.slice(0, scratchpad_dir.indexOf('/s/')) : `/tmp/claude-${process.getuid()}`;
+  const dir = join(base, basename(dirname(transcript_path)), session_id, 'tasks');
+  let files;
+  try { files = readdirSync(dir).filter((f) => f.endsWith('.output') && lstatSync(join(dir, f)).isFile()); } catch { return []; }
+  if (!files.length) return [];
+  let raw = '';
+  try { raw = readFileSync(transcript_path, 'utf-8'); } catch { /* names and ends unknown */ }
+  const lineAt = (i) => raw.slice(raw.lastIndexOf('\n', i) + 1, (raw.indexOf('\n', i) + 1 || raw.length + 1) - 1);
+  const shells = [];
+  for (const f of files) {
+    const id = f.slice(0, -'.output'.length);
+    if (raw.includes(`<task-id>${id}</task-id>`)) continue;
+    // Name: the description of the Bash call whose result announced this id.
+    let name = 'shell';
+    const at = raw.indexOf(`with ID: ${id}`);
+    const toolId = at >= 0 && lineAt(at).match(/"tool_use_id":"([^"]+)"/)?.[1];
+    const callAt = toolId ? raw.indexOf(`"id":"${toolId}"`) : -1;
+    if (callAt >= 0) {
+      try {
+        const call = JSON.parse(lineAt(callAt)).message.content.find((b) => b.id === toolId);
+        name = call?.input?.description || name;
+      } catch { /* keep 'shell' */ }
+    }
+    // Last line printed: the file's tail; a progress bar redraws its line with \r.
+    let last = '';
+    try {
+      const fd = openSync(join(dir, f), 'r');
+      const size = fstatSync(fd).size;
+      const buf = Buffer.alloc(Math.min(size, 4096));
+      readSync(fd, buf, 0, buf.length, size - buf.length);
+      closeSync(fd);
+      last = buf.toString('utf-8').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').split('\n')
+        .map((l) => l.split('\r').filter((p) => p.trim()).at(-1) || '').filter((l) => l.trim()).at(-1)?.trim() || '';
+    } catch { /* still starting */ }
+    shells.push({ name, last });
+  }
+  return shells;
+}
+
+// The running shells as status rows under the main one: each its name and last line.
+function shellRows(shells) {
+  const dim = (text) => `\x1b[2m${text}\x1b[0m`;
+  const cut = (text, n) => (text.length > n ? `${text.slice(0, n - 1)}…` : text);
+  return shells.map(({ name, last }) =>
+    `  ${paint(STATUS_PALETTE.sync, '▶')} \x1b[1m${cut(name, 50)}\x1b[0m${last ? ` ${dim(cut(last, 100))}` : ''}`);
+}
+
 function handoffStatus(statusInput) {
   const { session_id, transcript_path } = statusInput;
   const cwd = statusInput.cwd || statusInput.workspace?.current_dir;
@@ -4534,6 +4590,8 @@ function handoffStatus(statusInput) {
   if (event) parts.push(event);
   const label = jobs.length ? secretaryLabel('indexing', jobs[0].name) : secretaryLabel(level);
   if (parts.length) process.stdout.write(`${label} ${parts.join(' · ')}\n`);
+  // Each line printed is a row of its own: one per shell still running.
+  for (const row of shellRows(runningShells(statusInput))) process.stdout.write(`${row}\n`);
 }
 
 /**

@@ -2,7 +2,7 @@
 name: secretary
 description: Project memory (notes, reminders, past sessions) kept by The Secretary in SQLite. Use for anything to remember, forget or recall ("recuerda que…", "anota…", "avísame…", "olvida…", "¿te acuerdas…?", "qué recuerdas", "remember…", "remind me…") and for /secretary commands.
 argument-hint: "[ai [local | apple | claude [model] [--account <name | email | folder>]] | account <name | email | folder> | trim]"
-version: 2.32.0
+version: 2.33.0
 updated: 2026-12-18
 license: MIT
 ---

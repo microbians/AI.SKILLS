@@ -39,6 +39,8 @@ A set of Claude Code hooks:
 
 The status line shows a blinking face, the context used against the trim limit, the model and your plan usage. Past the limit, Claude started as `secretary` shows `/clean`, which drops the oldest topics and reopens the session when you send it; `/trim` lists your prompts in the terminal so you pick where the conversation starts.
 
+While shell commands run, each gets a row under the status line: its description and the last line it printed, until it ends.
+
 Near the plan's usage limit Claude is told to write down where it is and keep going. If the limit cuts the turn, the status line shows when it continues and the Mac stays awake until then, so Claude Code can pick the task up by itself overnight.
 
 ## The memory travels with the folder
