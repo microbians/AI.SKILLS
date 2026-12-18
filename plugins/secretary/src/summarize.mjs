@@ -4490,9 +4490,11 @@ function jobBar({ fraction, color, track }) {
 /**
  * Shell commands of this session still running, each `{ name, last }`: its description
  * and the last line it printed. Claude Code writes every Bash command's output to
- * `<tmp>/claude-<uid>/<project slug>/<session>/tasks/<id>.output`. A foreground
- * command's file is deleted when it ends; a background one's stays, and its end is
- * the `<task-id>` of a task notification in the transcript. Subagents are symlinks there.
+ * `<tmp>/claude-<uid>/<project slug>/<session>/tasks/<id>.output`, and the file stays
+ * after the command. Running = a process still holds the file open (lsof): a command
+ * cut off with its session leaves a file with no closing line, and no text marks it.
+ * The closing line Claude Code writes (`[exited with code N]`, `[killed]`) only spares
+ * lsof the files that surely ended. Subagents are symlinks there.
  */
 function runningShells({ session_id, transcript_path, scratchpad_dir }) {
   if (!session_id || !transcript_path) return [];
@@ -4500,39 +4502,43 @@ function runningShells({ session_id, transcript_path, scratchpad_dir }) {
   const dir = join(base, basename(dirname(transcript_path)), session_id, 'tasks');
   let files;
   try { files = readdirSync(dir).filter((f) => f.endsWith('.output') && lstatSync(join(dir, f)).isFile()); } catch { return []; }
-  if (!files.length) return [];
+  const candidates = files
+    .map((f) => ({ id: f.slice(0, -'.output'.length), path: join(dir, f), last: lastPrintedLine(join(dir, f)) }))
+    .filter(({ last }) => !/^\[(exited with code -?\d+|killed)\]$/.test(last));
+  if (!candidates.length) return [];
+  let open = '';
+  try { open = execFileSync('lsof', ['-Fn', '--', ...candidates.map((c) => c.path)], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] }); }
+  catch (err) { open = err.stdout || ''; } // exit 1 when some file is not open
+  const running = candidates.filter((c) => open.includes(`\nn${c.path}\n`) || open.startsWith(`n${c.path}\n`));
+  if (!running.length) return [];
+  // Each one's description, read only while something runs.
   let raw = '';
-  try { raw = readFileSync(transcript_path, 'utf-8'); } catch { /* names and ends unknown */ }
+  try { raw = readFileSync(transcript_path, 'utf-8'); } catch { /* names unknown */ }
   const lineAt = (i) => raw.slice(raw.lastIndexOf('\n', i) + 1, (raw.indexOf('\n', i) + 1 || raw.length + 1) - 1);
-  const shells = [];
-  for (const f of files) {
-    const id = f.slice(0, -'.output'.length);
-    if (raw.includes(`<task-id>${id}</task-id>`)) continue;
+  return running.map(({ id, last }) => {
     // Name: the description of the Bash call whose result announced this id.
     let name = 'shell';
     const at = raw.indexOf(`with ID: ${id}`);
     const toolId = at >= 0 && lineAt(at).match(/"tool_use_id":"([^"]+)"/)?.[1];
     const callAt = toolId ? raw.indexOf(`"id":"${toolId}"`) : -1;
     if (callAt >= 0) {
-      try {
-        const call = JSON.parse(lineAt(callAt)).message.content.find((b) => b.id === toolId);
-        name = call?.input?.description || name;
-      } catch { /* keep 'shell' */ }
+      try { name = JSON.parse(lineAt(callAt)).message.content.find((b) => b.id === toolId)?.input?.description || name; } catch { /* keep 'shell' */ }
     }
-    // Last line printed: the file's tail; a progress bar redraws its line with \r.
-    let last = '';
-    try {
-      const fd = openSync(join(dir, f), 'r');
-      const size = fstatSync(fd).size;
-      const buf = Buffer.alloc(Math.min(size, 4096));
-      readSync(fd, buf, 0, buf.length, size - buf.length);
-      closeSync(fd);
-      last = buf.toString('utf-8').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').split('\n')
-        .map((l) => l.split('\r').filter((p) => p.trim()).at(-1) || '').filter((l) => l.trim()).at(-1)?.trim() || '';
-    } catch { /* still starting */ }
-    shells.push({ name, last });
-  }
-  return shells;
+    return { name, last };
+  });
+}
+
+// The last line a command printed: the file's tail; a progress bar redraws its line with \r.
+function lastPrintedLine(path) {
+  try {
+    const fd = openSync(path, 'r');
+    const size = fstatSync(fd).size;
+    const buf = Buffer.alloc(Math.min(size, 4096));
+    readSync(fd, buf, 0, buf.length, size - buf.length);
+    closeSync(fd);
+    return buf.toString('utf-8').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').split('\n')
+      .map((l) => l.split('\r').filter((p) => p.trim()).at(-1) || '').filter((l) => l.trim()).at(-1)?.trim() || '';
+  } catch { return ''; }
 }
 
 // The running shells as status rows under the main one: each its name and last line.
