@@ -195,8 +195,9 @@ chmod +x "$DEST/start-llm.sh"
 # 2b. Install skill
 info "Installing the secretary skill..."
 rm -rf "$LEGACY_SKILL_DEST" # renamed to "secretary" in 2.11.0 (/secretary)
+rm -rf "$SKILL_DEST" # the skill's own files only: a file dropped from it must not linger
 mkdir -p "$SKILL_DEST"
-cp "$SCRIPT_DIR/skill/SKILL.md" "$SKILL_DEST/SKILL.md"
+cp -R "$SCRIPT_DIR/skill/." "$SKILL_DEST/"
 info "Skill installed at $SKILL_DEST"
 mkdir -p "$HOME/.claude/commands"
 cp "$SCRIPT_DIR/commands/trim.md" "$SCRIPT_DIR/commands/clean.md" "$HOME/.claude/commands/"

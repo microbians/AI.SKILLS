@@ -1,8 +1,8 @@
 ---
 name: edit-check
-description: PostToolUse hook that checks every file Claude writes (syntax by extension, plus the project's own .claude/edit-check.sh) and stays silent when it passes, so the model is woken only by a failure. Use when a project needs a typecheck, lint or test run after each edit, or when an "edit-check:" error comes back after an edit.
-version: 1.0.0
-updated: 2026-12-12
+description: Silent after-edit check of every file Claude writes (syntax, plus the project's .claude/edit-check.sh). Use to add a per-edit typecheck/lint/test to a project, or when an "edit-check:" error comes back.
+version: 1.0.1
+updated: 2026-12-18
 license: MIT
 metadata:
   type: hook

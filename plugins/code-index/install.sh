@@ -109,8 +109,9 @@ cp "$SCRIPT_DIR/src/search.mjs" "$DEST/"   # shared with The Secretary (AI.SKILL
 chmod +x "$DEST/codeindex.mjs" "$DEST/reindex-hook.mjs" "$DEST/lint-hook.mjs"
 
 info "Installing code-index skill..."
+rm -rf "$SKILL_DEST" # the skill's own files only: a file dropped from it must not linger
 mkdir -p "$SKILL_DEST"
-cp "$SCRIPT_DIR/skill/SKILL.md" "$SKILL_DEST/SKILL.md"
+cp -R "$SCRIPT_DIR/skill/." "$SKILL_DEST/"
 
 # Merge hook into ~/.claude/settings.json
 info "Merging SessionStart hook into $SETTINGS..."

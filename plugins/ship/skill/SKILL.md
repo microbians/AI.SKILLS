@@ -1,8 +1,8 @@
 ---
 name: ship
-description: Ship a change in one script run — stage, project checks, personal/secret data scrub, commit, push, then wait for CI and the live site — so the model decides only the paths and the message and is woken once, by the result. Use whenever the user says ship, commit and push, sube, publica, despliega, or a deploy has to be watched.
-version: 1.1.0
-updated: 2026-12-16
+description: Ship in one script run — checks, scrub, commit, push, wait for CI and the live site. Use whenever the user says ship, commit and push, sube, publica, despliega, or a deploy has to be watched.
+version: 1.1.1
+updated: 2026-12-18
 license: MIT
 metadata:
   type: workflow

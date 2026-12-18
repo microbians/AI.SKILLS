@@ -95,8 +95,9 @@ info "Installing dependencies..."
 ( cd "$DEST" && npm install --production --silent 2>/dev/null ) || warn "npm install failed — glob may be missing"
 
 info "Installing safe-edit skill..."
+rm -rf "$SKILL_DEST" # the skill's own files only: a file dropped from it must not linger
 mkdir -p "$SKILL_DEST"
-cp "$SCRIPT_DIR/skill/SKILL.md" "$SKILL_DEST/SKILL.md"
+cp -R "$SCRIPT_DIR/skill/." "$SKILL_DEST/"
 
 # Merge hook into ~/.claude/settings.json
 info "Merging PreToolUse hook into $SETTINGS..."

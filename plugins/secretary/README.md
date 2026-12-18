@@ -39,8 +39,8 @@ Each project stores its own database and bullets cache **inside the project** at
 - **Automatic migration:** the first time a project DB is created, the project's rows are copied out of the old global DB (non-destructively — the global DB is left untouched). The legacy `bullets.md` under `~/.claude/the-secretary/cache/` is copied over the same way.
 - **Never pushed by default:** the data dir is created with a self-ignoring `.gitignore` (`*`) inside, so no repo ever commits the memory — no per-project setup needed. To intentionally commit/share it, delete `<projectRoot>/.claude/the-secretary/.gitignore`.
 
-### Conversation Summarization (automatic)
-Every 15 tool calls, the conversation is summarized by the local LLM and stored. On `/clear` or session restart, context is recovered automatically.
+### Conversation index (automatic)
+After every tool call the conversation goes into the index verbatim, with no model involved: each message whole, and each tool call as one `event` row — the file it edited or the command it ran, with the command's last output line or its error. The model writes one summary per session, the handoff, when the session stops. On `/clear` or session restart, context is recovered automatically.
 
 ### Saved items (one flat index)
 
@@ -567,8 +567,6 @@ Edit `~/.claude/the-secretary/config.json`:
 | Key | Default | Description |
 |-----|---------|-------------|
 | `provider` | `local` | `local` (MLX/llama.cpp server) or `claude_cli` (uses your Claude Max subscription via the `claude` CLI) |
-| `summarize_every_n` | `15` | Summarize every N tool calls |
-| `min_new_chars` | `2000` | Minimum new content before summarizing |
 | `max_summary_tokens` | `800` | Max tokens for summary output |
 | `restore_recent_items` | `15` | How many recent items the `🕑 Latest N items` restore block shows (newest-first, across the whole project tree) |
 | `restore_tail_chars` | `12000` | Size of the `🧵 End of the previous conversation` block restore injects after `/clear` or when the previous session's own handoff is older than its last message |
@@ -690,6 +688,7 @@ TheSecretary/
 
 | Version | Date | Change |
 |---|---|---|
+| 2.32.0 | 2026-12-18 | No summary every 15 tool calls: the PostToolUse hook only indexes, with no model. Each tool call becomes an `event` row in the index (`[Edit] path`, `[Bash] $ command — description` with its last output line or `ERROR: …`), searchable like the turns and tagged `[event]`; a call and its result read by different hook runs are paired through `event-pending:<session>`. The handoff at Stop is the one summary per session. Search splits a term at punctuation (`install.sh`, `check-versions` were glued into one word and never matched). Skill: a shorter description, the `/secretary` commands and the search guide in `skill/references/`; `install.sh` copies the whole skill folder. `summarize_every_n` and `min_new_chars` are gone |
 | 2.31.2 | 2026-12-18 | `install.sh`: the check at the end fails when `~/.local/bin/secretary` is missing, and `--uninstall` removes that link when it points to the Secretary launcher |
 | 2.31.1 | 2026-12-16 | The wait for the usage limit is also seen after a local command: the menu that chooses the wait (`/rate-limit-options`) leaves its own lines after the refusal |
 | 2.31.0 | 2026-12-16 | Overnight sessions: at 95% of the 5 h or 7 d usage Claude is told, once per reset, to write down the state and keep going; while the limit holds the session the status line shows `⏸ sigue a las 00:20` and `caffeinate` keeps the Mac awake, so Claude Code's own `autoContinueAtUsageLimit` can continue the turn |

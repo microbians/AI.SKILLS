@@ -33,7 +33,7 @@ Ask in plain words, in English or Spanish ("Do you remember the aspect ratio fix
 A set of Claude Code hooks:
 
 - **SessionStart** — the latest handoff first, then the newest items and the end of the previous session, word for word.
-- **PostToolUse** — every turn indexed verbatim, screenshots included; every 15 tool calls the conversation is summarized.
+- **PostToolUse** — every turn indexed verbatim, screenshots included, and every tool call as an event (file edited or command run, and how it ended). No model runs here.
 - **UserPromptSubmit** — "Remember that…", "forget…", "do you remember…?" are caught and acted on before Claude replies.
 - **Stop** — a handoff: what was done, what is broken or untested, the next step, the rules you repeated, the files touched.
 

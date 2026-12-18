@@ -81,6 +81,7 @@ fi
 
 mkdir -p "$SKILL_DEST"
 cp "$SCRIPT_DIR/SKILL.md" "$SKILL_DEST/SKILL.md"
+rm -rf "$SKILL_DEST/references" && cp -R "$SCRIPT_DIR/references" "$SKILL_DEST/references"
 [ -f "$SCRIPT_DIR/README.md" ] && cp "$SCRIPT_DIR/README.md" "$SKILL_DEST/README.md"
 info "Skill v$VERSION installed at $SKILL_DEST"
 

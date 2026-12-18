@@ -59,8 +59,6 @@ function loadConfig() {
     claude_model: 'claude-haiku-4-5',
     llm_url: 'http://localhost:8922/v1/chat/completions',
     model: 'qwen2.5-3b-instruct-q4_k_m.gguf',
-    summarize_every_n: 15,
-    min_new_chars: 2000,
     max_summary_tokens: 800,
     restore_recent_items: 15,
     restore_tail_chars: 12000,
@@ -1423,6 +1421,11 @@ function parseTranscript(transcriptPath, fromOffset = 0) {
   // projects). This manifest is built straight from tool_use blocks, costs ~300
   // chars for a whole session, and is passed to the model as authoritative.
   const filesTouched = new Map();
+  // Every tool call and every tool result of the range, for the event rows of the
+  // index (indexTranscript): a call and its result sit on different lines, often
+  // read by different hook runs, so they are paired there, not here.
+  const toolCalls = [];
+  const toolResults = new Map();
   // The first cwd the session reports is where it was launched (the project
   // root); later entries follow the shell wherever a command cd'd to.
   let sessionRoot = '';
@@ -1460,6 +1463,7 @@ function parseTranscript(transcriptPath, fromOffset = 0) {
             images.push(block.source);
           } else if (block.type === 'tool_use') {
             toolText += `[Tool: ${block.name}] ${JSON.stringify(block.input || {}).slice(0, 200)}\n`;
+            if (block.id) toolCalls.push({ id: block.id, name: block.name, input: block.input || {}, root: sessionRoot, ts: entry.timestamp || '' });
             const abs = block.input?.file_path || block.input?.notebook_path;
             let fp = abs;
             // Relative to the session's root: absolute paths under a deep project
@@ -1484,6 +1488,10 @@ function parseTranscript(transcriptPath, fromOffset = 0) {
           } else if (block.type === 'tool_result') {
             const resultText = typeof block.content === 'string' ? block.content : JSON.stringify(block.content || '');
             toolText += `[Result] ${resultText.slice(0, 200)}\n`;
+            if (block.tool_use_id) {
+              const plain = Array.isArray(block.content) ? block.content.map((c) => c.text || '').join('\n') : resultText;
+              toolResults.set(block.tool_use_id, { isError: !!block.is_error, text: plain });
+            }
           }
         }
       }
@@ -1508,7 +1516,35 @@ function parseTranscript(transcriptPath, fromOffset = 0) {
     }
   }
 
-  return { messages, rawLength: lines.length, filesTouched };
+  return { messages, rawLength: lines.length, filesTouched, toolCalls, toolResults };
+}
+
+// Tools whose calls are not worth an event row: reads and lookups say nothing about
+// what the session did.
+const EVENT_SKIP = new Set([...FILE_READERS, 'ToolSearch', 'TaskList', 'TaskGet', 'TaskOutput', 'ListAgents']);
+
+/**
+ * An event row is what a tool call did and how it ended, e.g. `[Edit] src/summarize.mjs`
+ * or `[Bash] $ npm test — Run tests\n→ 12 passed`, built without any model.
+ * The head comes from the call; it is all a call keeps while it waits for its result.
+ */
+function toolEventHead(call) {
+  const i = call.input;
+  const rel = (p) => (call.root && p?.startsWith(call.root + '/') ? p.slice(call.root.length + 1) : p);
+  const target = i.file_path || i.notebook_path ? rel(i.file_path || i.notebook_path)
+    : i.command ? `$ ${String(i.command).slice(0, 300)}${i.description ? ` — ${i.description}` : ''}`
+    : i.skill ? `${i.skill}${i.args ? ` ${String(i.args).slice(0, 100)}` : ''}`
+    : i.description || i.url || i.query || i.prompt ? String(i.description || i.url || i.query || i.prompt).slice(0, 200)
+    : JSON.stringify(i).slice(0, 200);
+  return `[${call.name}] ${target}`;
+}
+
+// The head plus how the call ended: the error, or a command's last output line.
+function toolEventText({ name, head }, result) {
+  const out = (result.text || '').trim();
+  const outcome = result.isError ? `ERROR: ${out.slice(0, 300)}`
+    : name === 'Bash' ? `→ ${(out.split('\n').filter((l) => l.trim()).at(-1) || '').slice(0, 200)}` : '';
+  return outcome ? `${head}\n${outcome}` : head;
 }
 
 /**
@@ -1683,7 +1719,10 @@ function saveTurnImages(images, cwd) {
  * consumed before the next tool call was skipped for good: pure-chat exchanges
  * (no tool call in between) never reached the index.
  *
- * Only `talk` turns are kept — tool traffic is machine chatter nobody recalls in words.
+ * Conversation turns are kept whole (role user/assistant). Tool traffic is kept as one
+ * `event` row per call — what it touched or ran and how it ended (toolEventText) — so
+ * "which session changed X", "when did Y fail" are answered from the index, with no
+ * model summarizing anything.
  */
 function indexTranscript(db, transcriptPath, { session_id, cwd }) {
   if (!db || !transcriptPath || !session_id) return 0;
@@ -1695,9 +1734,22 @@ function indexTranscript(db, transcriptPath, { session_id, cwd }) {
     if (row) lastLine = parseInt(row.value, 10);
   } catch { return 0; }
 
-  const { messages } = parseTranscript(transcriptPath, lastLine + 1);
+  const { messages, rawLength, toolCalls, toolResults } = parseTranscript(transcriptPath, lastLine + 1);
   const talk = messages.filter(m => m.kind === 'talk' && (m.text.length >= 20 || m.images?.length));
-  if (!talk.length) return 0;
+
+  // A call becomes an event row once its result is read. Calls still waiting for a
+  // result when this range ends wait in state until a later run reads it.
+  const pendingKey = `event-pending:${session_id}`;
+  let pending = {};
+  try { pending = JSON.parse(db.prepare('SELECT value FROM state WHERE key = ?').get(pendingKey)?.value || '{}'); } catch { pending = {}; }
+  for (const c of toolCalls) if (!EVENT_SKIP.has(c.name)) pending[c.id] = { name: c.name, head: toolEventHead(c), ts: c.ts };
+  const events = [];
+  for (const [id, result] of toolResults) {
+    if (!pending[id]) continue;
+    events.push({ body: toolEventText(pending[id], result), ts: pending[id].ts });
+    delete pending[id];
+  }
+  if (!talk.length && !events.length && rawLength - 1 <= lastLine) return 0;
 
   try {
     const insert = db.prepare(
@@ -1717,9 +1769,14 @@ function indexTranscript(db, transcriptPath, { session_id, cwd }) {
           rows++;
         }
       }
-      const maxLine = talk.reduce((a, m) => Math.max(a, m.line), lastLine);
-      db.prepare(`INSERT OR REPLACE INTO state (key, value, updated_at) VALUES (?, ?, datetime('now'))`)
-        .run(guardKey, String(maxLine));
+      for (const e of events) {
+        insert.run(e.body, 'event', session_id, cwd || '', e.ts || now);
+        rows++;
+      }
+      // Every line read is consumed: a tool result read twice would store its event twice.
+      const setState = db.prepare(`INSERT OR REPLACE INTO state (key, value, updated_at) VALUES (?, ?, datetime('now'))`);
+      setState.run(guardKey, String(Math.max(lastLine, rawLength - 1)));
+      setState.run(pendingKey, JSON.stringify(pending));
     })();
     return rows;
   } catch {
@@ -2376,65 +2433,18 @@ async function incremental(hookInput) {
   const db = openDb(cwd);
   if (!db) return;
 
+  // No model runs here: the turns and the tool events go into the index verbatim
+  // (indexTranscript), and the session's summary is the handoff written at Stop.
   try {
-    const stateKey = `offset:${session_id}`;
-    const counterKey = `counter:${session_id}`;
-
-    const stateRow = db.prepare('SELECT value FROM state WHERE key = ?').get(stateKey);
-    const counterRow = db.prepare('SELECT value FROM state WHERE key = ?').get(counterKey);
-
-    const lastOffset = stateRow ? parseInt(stateRow.value, 10) : 0;
-    const counter = counterRow ? parseInt(counterRow.value, 10) + 1 : 1;
-
-    db.prepare(`INSERT OR REPLACE INTO state (key, value, updated_at) VALUES (?, ?, datetime('now'))`).run(counterKey, String(counter));
-
-    const { messages, rawLength, filesTouched } = parseTranscript(transcript_path, lastOffset);
-
-    // Process secretary orders on EVERY call (no counter gate) — fast regex, sync
+    // Secretary orders ("recuerda que…") are read once each, from a cursor of their own
+    // (`offset:` belongs to compact and force, which summarize from it).
+    const stateKey = `orders-line:${session_id}`;
+    const lastOffset = parseInt(db.prepare('SELECT value FROM state WHERE key = ?').get(stateKey)?.value || '0', 10);
+    const { messages, rawLength } = parseTranscript(transcript_path, lastOffset);
     await processSecretaryOrders(messages, db, cwd, session_id);
-
-    // Index verbatim turns on EVERY call too: the summary gate below runs once every
-    // N calls, and turns skipped here would never be searchable.
-    indexTranscript(db, transcript_path, { session_id, cwd });
-
-    // Only do full LLM summary every N tool calls
-    if (counter % config.summarize_every_n !== 0) return;
-
-    const text = messagesToText(messages, 8000, filesTouched);
-    if (text.length < config.min_new_chars) return;
-
-    // Update offset NOW so next call doesn't re-process these messages
     db.prepare(`INSERT OR REPLACE INTO state (key, value, updated_at) VALUES (?, ?, datetime('now'))`).run(stateKey, String(rawLength));
 
-    // Write conversation text to temp file for the background worker
-    const { writeFileSync } = await import('fs');
-    const { tmpdir } = await import('os');
-    const tmpFile = join(tmpdir(), `secretary-bg-${session_id}-${Date.now()}.txt`);
-    writeFileSync(tmpFile, text, 'utf-8');
-
-    // Skip if a previous worker is still running or ran very recently.
-    // Avoids a queue of heavy LLM jobs piling up on slower machines.
-    // Also respect the per-project lock so multiple sessions of the same
-    // project don't fire workers in parallel.
-    if (!canSpawnBgWorker(session_id) || !canSpawnBgWorkerForProject(cwd)) {
-      process.stderr.write(`[secretary] Skipping bg summary (worker busy/debounced)\n`);
-      try { unlinkSync(tmpFile); } catch {}
-      return;
-    }
-
-    // Launch LLM summarization in background — don't block Claude
-    const { spawn } = await import('child_process');
-    const child = spawn('node', [new URL(import.meta.url).pathname,
-      '_bg_summarize', session_id, cwd || '', String(messages.length), tmpFile
-    ], {
-      detached: true,
-      stdio: 'ignore',
-    });
-    child.unref();
-    registerBgWorker(session_id, child.pid);
-    registerBgWorkerForProject(cwd, child.pid);
-    process.stderr.write(`[secretary] Summarization launched in background (counter=${counter})\n`);
-
+    indexTranscript(db, transcript_path, { session_id, cwd });
   } finally {
     db.close();
   }
@@ -3607,7 +3617,7 @@ function recentContext(cwd, { limit = 12 } = {}) {
     const rows = db.prepare(`
       SELECT body, role, created_at
       FROM turns
-      WHERE session_id = ?
+      WHERE session_id = ? AND role != 'event'
       ORDER BY rowid DESC
       LIMIT ?
     `).all(last.session_id, limit * 3);
@@ -3673,8 +3683,10 @@ async function searchContext(query, { maxHits = 5, snippetChars = 400, cwd = pro
     'the', 'and', 'for', 'what', 'did', 'was', 'were', 'have', 'has', 'with', 'from',
     'this', 'that', 'these', 'those', 'about', 'into', 'been', 'they', 'you', 'your',
   ]);
-  let terms = words.split(/\s+/)
-    .map((t) => t.replace(/[.,;:!?()"'¿¡]/g, ''))
+  // Punctuation separates words ("install.sh" → install, sh; "check-versions" →
+  // check, versions), the way the FTS index split them; deleting it glued them into
+  // one word no row holds.
+  let terms = words.split(/[\s.,;:!?()"'¿¡\-/]+/)
     .filter((t) => t.length >= 3 && !STOPWORDS.has(t.toLowerCase()));
   // Only a date left ("qué hicimos ayer"): answer with what happened then.
   if (range && terms.length === 0) return searchByDate(cwd, range, { maxHits, snippetChars });
@@ -3805,7 +3817,7 @@ async function searchContext(query, { maxHits = 5, snippetChars = 400, cwd = pro
           // A row only the vectors found is `approx`: close in meaning, never proof
           // that something was actually said.
           hits.push({
-            source: (row.role === 'user' ? 'said' : 'turn') + (literal ? '' : '~'),
+            source: (row.role === 'user' ? 'said' : row.role === 'event' ? 'event' : 'turn') + (literal ? '' : '~'),
             approx: !literal,
             project: basename(row.project_dir || '') || 'unknown',
             date: (row.created_at || '').split('T')[0],
@@ -3962,7 +3974,7 @@ async function cmdIndexVectors(progress) {
 
     const pending = db.prepare(`
       SELECT rowid AS rid, body FROM turns
-      WHERE length(body) >= 30 AND rowid NOT IN (SELECT rowid FROM vturns)
+      WHERE length(body) >= 30 AND role != 'event' AND rowid NOT IN (SELECT rowid FROM vturns)
     `).all();
 
     if (!pending.length) {
@@ -4077,7 +4089,7 @@ async function cmdIndexTurns(progress) {
         db.transaction(() => {
           if (hasVectors) db.prepare('DELETE FROM vturns WHERE rowid IN (SELECT rowid FROM turns WHERE session_id = ?)').run(sessionId);
           db.prepare('DELETE FROM turns WHERE session_id = ?').run(sessionId);
-          db.prepare('DELETE FROM state WHERE key = ?').run(`fts-line:${sessionId}`);
+          db.prepare('DELETE FROM state WHERE key IN (?, ?)').run(`fts-line:${sessionId}`, `event-pending:${sessionId}`);
         })();
       }
       let n = 0;

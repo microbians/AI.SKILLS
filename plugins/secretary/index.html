@@ -520,7 +520,7 @@ footer.foot a { color: var(--on-enamel); }
     <div class="inner">
       <div class="duties">
         <div class="duty"><h3>Check-in</h3><span class="hook">SessionStart</span><p>The latest handoff comes first, then the newest items and the end of the session you just left, word for word.</p></div>
-        <div class="duty"><h3>During the stay</h3><span class="hook">PostToolUse</span><p>Every turn is indexed verbatim, screenshots included. Every 15 tool calls the conversation is summarized.</p></div>
+        <div class="duty"><h3>During the stay</h3><span class="hook">PostToolUse</span><p>Every turn is indexed verbatim, screenshots included, and every tool call as an event (file edited or command run, and how it ended). No model runs here.</p></div>
         <div class="duty"><h3>When you ask</h3><span class="hook">UserPromptSubmit</span><p>“Remember that…”, “forget…”, “do you remember…?” are caught and acted on before Claude replies.</p></div>
         <div class="duty"><h3>Check-out</h3><span class="hook">Stop</span><p>A handoff: what was done, what is broken or untested, the next step, the rules you repeated, the files touched.</p></div>
       </div>

@@ -1,8 +1,8 @@
 ---
 name: web-perf
-description: Performance of ordinary web pages and apps in the browser — HTML, CSS and the JavaScript that drives the DOM. Use BEFORE fixing a page that scrolls, types, opens or animates slowly, janks only in Safari, loads slowly or jumps while loading; before adding a scroll/resize/pointer handler, an animation, a long list, a sticky or fixed layer, a blur or shadow, a big image, a web font; and when a change "should be faster". Gives the browser's frame pipeline (style → layout → paint → composite), a symptom → cause guide, the rules for style recalculation (inherited custom properties, broad selectors), forced layout, compositing-only animation, content-visibility and containment, long lists, event handlers, long tasks and input delay, images, fonts and scripts, the Safari-specific traps, and how to measure each in Chrome DevTools and Safari Web Inspector. For per-frame JavaScript loops, Canvas2D and WebGPU, use gfx-perf.
-version: 1.0.0
-updated: 2026-11-18
+description: Performance of web pages (HTML, CSS, DOM JavaScript). Use BEFORE fixing slow scrolling, typing, animation or loading, Safari-only jank or layout jumps, and before adding scroll/pointer handlers, animations, long lists, fixed layers, blurs, big images or web fonts. Canvas2D/WebGPU and per-frame loops: gfx-perf.
+version: 1.0.1
+updated: 2026-12-18
 license: MIT
 compatibility: opencode
 metadata:
