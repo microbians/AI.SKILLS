@@ -29,6 +29,7 @@ import { createRequire } from 'module';
 import { execSync, execFile, execFileSync, spawn } from 'child_process';
 import http from 'http';
 import { foldAccents, ftsPrefixQuery, ftsPhrase } from './search.mjs';
+import { todosTableSql, openTodoLists, runTodo } from './todos.mjs';
 
 // ═══════════════════ CONFIG ═══════════════════
 
@@ -406,6 +407,7 @@ function ensureSchema(db, schema = 'main') {
       value TEXT NOT NULL,
       updated_at TEXT DEFAULT (datetime('now'))
     );
+    ${todosTableSql(schema)}
   `);
 
   // Verbatim conversation turns, searchable word-by-word. Summaries lose the exact
@@ -1523,7 +1525,8 @@ function parseTranscript(transcriptPath, fromOffset = 0) {
 
 // Tools whose calls are not worth an event row: reads and lookups say nothing about
 // what the session did.
-const EVENT_SKIP = new Set([...FILE_READERS, 'ToolSearch', 'TaskList', 'TaskGet', 'TaskOutput', 'ListAgents']);
+const EVENT_SKIP = new Set([...FILE_READERS, 'ToolSearch', 'TaskList', 'TaskGet', 'TaskOutput', 'ListAgents',
+  ...['todo_list', 'note_list', 'search', 'recall', 'summary', 'status'].map((t) => `mcp__secretary__${t}`)]);
 
 /**
  * An event row is what a tool call did and how it ended, e.g. `[Edit] src/summarize.mjs`
@@ -2138,11 +2141,16 @@ function isToolOutputLine(line) {
   return false;
 }
 
+// "Apunta en la lista de tareas: …" is a task Claude adds with todo_add; saving it
+// here too would leave the same thing written twice.
+const FOR_A_TODO_LIST = /^(?:toma\s+nota|anota(?:lo|la)?|ap[uú]nta(?:lo|la)?|take\s+(?:a\s+)?note|note)\s+(?:esto\s+|this\s+)?(?:en|a|como|on|to|in|as)\s+(?:(?:la|las|mi|mis|una|un|the|my|an?)\s+)?(?:listas?|tareas?|to-?dos?|tasks?|checklist)(?![\p{L}\p{N}])/iu;
+
 /**
  * Classify a user line into an intent: SAVE, FORGET or NONE.
  */
 function classifyIntentRegex(line) {
   const t = line.trim();
+  if (FOR_A_TODO_LIST.test(t)) return { intent: 'NONE', content: '' };
 
   // ── SAVE ── every phrasing that used to mean remember / note / remind now
   // writes one plain item into the session index. No types, no prefixes.
@@ -2869,6 +2877,7 @@ ${text}`;
 
 // Every saved item enters every session: past this, a long body is read on demand.
 const RESTORE_ITEM_BODY_CHARS = 600;
+const RESTORE_DONE_TASKS = 5; // per to-do list, the last ones done
 
 async function restore(hookInput) {
   const { session_id, cwd, transcript_path, source } = hookInput;
@@ -2936,7 +2945,9 @@ async function restore(hookInput) {
       ? `## 📦 Proyecto renombrado\n\n_Díselo al usuario en tu primera respuesta, en una línea._\n\nLa memoria de ${renamedFrom.map((p) => `\`${p}\``).join(', ')} pasa a \`${projectRoot}\`: entradas del índice y transcripciones de Claude Code movidas a la ruta nueva.\n\n`
       : '';
 
-    const hasAnything = summaries.length > 0 || savedItems.length > 0;
+    const todos = cwd ? openTodoLists(db, { maxDone: RESTORE_DONE_TASKS }) : null;
+
+    const hasAnything = summaries.length > 0 || savedItems.length > 0 || todos;
     if (!hasAnything) {
       if (renameNotice) process.stdout.write(renameNotice);
       process.stderr.write('☑ Session memory: no previous context found\n');
@@ -2956,6 +2967,10 @@ async function restore(hookInput) {
       output += '\n';
       deleteDeliveredMessages(db, tree);
     }
+
+    // Claude Code shows only the first 2 KB of a long restore: the lists are named
+    // up here, their tasks go below with the saved items.
+    if (todos) output += `☐ **Listas de tareas abiertas** (hechas/total): ${todos.line} — tool \`todo_list\`\n\n`;
 
     // 1. Conversation context from bullets.md (strictly per-project).
     //    bullets.md is built incrementally by updateBulletsCache() after each
@@ -3114,6 +3129,8 @@ async function restore(hookInput) {
       output += `## Context from Previous Conversation (auto-injected by The Secretary)${cacheLabel}\n\n${finalSummary}\n`;
     }
 
+    if (todos) output += `\n## ☐ To-do lists\n\n${todos.body}\n`;
+
     // 2. Saved items — one flat list, no categories.
     if (savedItems.length > 0) {
       output += `\n## Saved items (NEVER ignore these)\n`;
@@ -3126,7 +3143,7 @@ async function restore(hookInput) {
     // ── Final output ──
     const totalItems = summaries.length + savedItems.length;
 
-    if (totalItems === 0) {
+    if (totalItems === 0 && !todos) {
       process.stdout.write(`⚠️ **The Secretary: No hay contexto previo para este proyecto.** Si crees que debería haberlo, ejecuta:\n\`\`\`bash\nbash ~/.claude/the-secretary/start-llm.sh start\necho '{"cwd":"${cwd || ''}"}' | node ~/.claude/the-secretary/summarize.mjs recall\n\`\`\`\n`);
       return;
     }
@@ -3137,8 +3154,7 @@ async function restore(hookInput) {
     const lastDate = allDates[allDates.length - 1] || 'unknown';
     const formattedDate = lastDate !== 'unknown' ? new Date(lastDate + 'Z').toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : lastDate;
 
-    process.stdout.write(output + `\n\n☑ Session memory recovered from ${formattedDate} (${totalItems} items restored)`);
-    const dueLabel = dueItems.length ? ` · ⏰ ${dueItems.length} aviso${dueItems.length === 1 ? '' : 's'}` : '';
+    process.stdout.write(output + `\n\n☑ Session memory recovered from ${formattedDate} (${totalItems} items restored)`);    const dueLabel = dueItems.length ? ` · ⏰ ${dueItems.length} aviso${dueItems.length === 1 ? '' : 's'}` : '';
     writeStatusEvent(session_id, `☑ Memory recovered from ${formattedDate} (${totalItems} items)${dueLabel}`);
 
     // ── Fresh-context watermark ──
@@ -4173,16 +4189,8 @@ async function userPromptHook(hookInput) {
   // the limit, as the hint past the limit says.
   const reopen = prompt.trim().match(/^\/(?:secretary\s+)?(trim|recorta|recortar|clean|limpia|limpiar)\s*$/i);
   if (reopen) {
-    const pick = /^(?:trim|recorta)/i.test(reopen[1]);
-    const keep = (limitsFor(hookInput.session_id) || { keep: Math.round(config.context_clear_tokens / 2) }).keep;
-    const cut = !launcher || pick ? null : trimSession(hookInput, keep);
-    const reason = !launcher ? 'The Secretary: reabrir la sesión necesita arrancar con `secretary` en vez de `claude`'
-      : pick ? (requestRelaunch(launcher, { session_id: hookInput.session_id, transcript_path: hookInput.transcript_path, cwd: hookInput.cwd, pick: true }),
-        'The Secretary: elige desde dónde empieza la conversación…')
-      // 'short': the file was already cut, but claude still holds the whole context: reopen too.
-      : cut ? (requestRelaunch(launcher, { session_id: hookInput.session_id }), 'The Secretary: reabriendo la sesión recortada…')
-      : 'The Secretary: no se pudo recortar la sesión';
-    process.stdout.write(JSON.stringify({ decision: 'block', reason }));
+    const mode = /^(?:trim|recorta)/i.test(reopen[1]) ? 'trim' : 'clean';
+    process.stdout.write(JSON.stringify({ decision: 'block', reason: reopenSession(mode, hookInput, launcher) }));
     return;
   }
 
@@ -5030,6 +5038,61 @@ function requestRelaunch(launcher, request) {
   process.kill(launcher, 'SIGUSR2');
 }
 
+// `/trim` picks in the terminal where the conversation starts; `/clean` cuts it to
+// the last half of the limit. Returns the line shown to the user.
+function reopenSession(mode, hookInput, launcher) {
+  const { session_id, transcript_path, cwd } = hookInput;
+  if (!launcher) return NEEDS_LAUNCHER;
+  if (mode === 'trim') {
+    requestRelaunch(launcher, { session_id, transcript_path, cwd, pick: true });
+    return 'The Secretary: elige desde dónde empieza la conversación…';
+  }
+  const keep = (limitsFor(session_id) || { keep: Math.round(config.context_clear_tokens / 2) }).keep;
+  // 'short': the file was already cut, but claude still holds the whole context: reopen too.
+  if (!trimSession(hookInput, keep)) return 'The Secretary: no se pudo recortar la sesión';
+  requestRelaunch(launcher, { session_id });
+  return 'The Secretary: reabriendo la sesión recortada…';
+}
+
+const NEEDS_LAUNCHER = 'The Secretary: reabrir la sesión necesita arrancar con `secretary` en vez de `claude`';
+
+// `reopen clean|trim|account [name]`: the same, asked by Claude from inside a turn.
+// Cutting the transcript or stopping claude mid-turn would lose the turn, so the request
+// waits in `state` for the Stop hook (runPendingReopen).
+function cmdReopen([mode, ...words], cwd, sessionId) {
+  const name = words.join(' ').trim();
+  const fail = (text) => { process.stdout.write(`${text}\n`); process.exitCode = 1; };
+  if (!['clean', 'trim', 'account'].includes(mode) || !sessionId) return fail('Usage, from inside a session: summarize.mjs reopen clean | trim | account <name>');
+  if (mode === 'account' && (!name || !resolveClaudeAccount(name).account)) return fail(switchAccount({}, 0, name));
+  if (!Number(process.env.SECRETARY_LAUNCHER_PID)) return fail(NEEDS_LAUNCHER);
+  const db = openDb(cwd);
+  if (!db) return fail('No database available.');
+  try {
+    db.prepare(`INSERT OR REPLACE INTO state (key, value, updated_at) VALUES (?, ?, datetime('now'))`).run(`reopen:${sessionId}`, JSON.stringify({ mode, name }));
+  } finally {
+    db.close();
+  }
+  process.stdout.write('The session reopens when this turn ends.\n');
+}
+
+// Stop hook: does what `reopen` asked for during the turn, once. Returns the line for the user, or null.
+function runPendingReopen(hookInput) {
+  const db = openDb(hookInput.cwd);
+  if (!db) return null;
+  let request;
+  try {
+    const key = `reopen:${hookInput.session_id}`;
+    request = db.prepare('SELECT value FROM state WHERE key = ?').get(key)?.value;
+    if (!request) return null;
+    db.prepare('DELETE FROM state WHERE key = ?').run(key);
+  } finally {
+    db.close();
+  }
+  const { mode, name } = JSON.parse(request);
+  const launcher = Number(process.env.SECRETARY_LAUNCHER_PID);
+  return mode === 'account' ? switchAccount(hookInput, launcher, name) : reopenSession(mode, hookInput, launcher);
+}
+
 // `/secretary account <name>`: the launcher copies this session's transcript
 // into the other account's config folder and resumes it there. Returns the
 // line shown to the user.
@@ -5160,6 +5223,7 @@ async function cmdStatus(cwd, sessionId) {
       out.push(`Global: ${config.db_path} (${size(config.db_path)})`);
       out.push(`Guardado: ${notes} notas, ${summaries} resúmenes, ${handoffs} handoffs; último resumen ${when(last)}`);
       out.push(`Avisos: ${due} pendientes, ${reminders.length - due} para más adelante`);
+      out.push(`Listas de tareas abiertas: ${openTodoLists(db, { maxDone: 0 })?.line || 'ninguna'}`);
     } finally {
       db.close();
     }
@@ -5316,6 +5380,30 @@ function cmdForget(ids, cwd) {
   }
 }
 
+// `todo …`: the to-do lists (todos.mjs).
+function cmdTodo(args, cwd, sessionId) {
+  const db = openDb(cwd);
+  if (!db) { process.stdout.write('No database available.\n'); process.exitCode = 1; return; }
+  const takeNotes = (ids) => {
+    const items = new Map(db.prepare(`SELECT id, src, summary FROM all_items WHERE ${SAVED_ITEMS}`).all().map((e) => [itemId(e), e]));
+    const unknown = ids.filter((id) => !items.has(id));
+    if (unknown.length) throw new Error(`Nothing changed, no such note: ${unknown.join(', ')}\n`);
+    return ids.map((id) => {
+      const item = items.get(id);
+      db.prepare(`DELETE FROM ${itemTable(db, item.src === 'g')} WHERE id = ?`).run(item.id);
+      return item.summary;
+    });
+  };
+  try {
+    process.stdout.write(runTodo(db, args, { sessionId, takeNotes }));
+  } catch (err) {
+    process.stdout.write(`${err.message.trimEnd()}\n`);
+    process.exitCode = 1;
+  } finally {
+    db.close();
+  }
+}
+
 // ═══════════════════ MAIN ═══════════════════
 
 async function main() {
@@ -5428,6 +5516,8 @@ async function main() {
   if (command === 'note') { await cmdNote(process.argv.slice(3), process.cwd(), sessionId); return; }
   if (command === 'notes') { cmdNotes(process.argv.slice(3), process.cwd()); return; }
   if (command === 'forget') { cmdForget(process.argv.slice(3), process.cwd()); return; }
+  if (command === 'todo') { cmdTodo(process.argv.slice(3), process.cwd(), sessionId); return; }
+  if (command === 'reopen') { cmdReopen(process.argv.slice(3), process.cwd(), sessionId); return; }
   if (command === 'send') { cmdSend(process.argv.slice(3), process.cwd()); return; }
 
   if (command === 'limit') {
@@ -5475,6 +5565,8 @@ async function main() {
     process.stderr.write('  note <text | ->   Save one item, Markdown allowed (--image <file>, --global, --remind)\n');
     process.stderr.write('  notes [id…]       Saved items with their ids\n');
     process.stderr.write('  forget <id…>      Delete saved items by id\n');
+    process.stderr.write('  todo <action>     To-do lists: show | add | pending | doing | done | edit | move | remove\n');
+    process.stderr.write('  reopen <mode>     Reopen this session when the turn ends: clean | trim | account <name>\n');
     process.stderr.write('  export [file]     Saved items to Markdown (default ./secretary-notes.md)\n');
     process.stderr.write('  import <file>     Saved items from such a Markdown file\n');
     process.stderr.write('  send <project> <message>  Leave a message for another project (reminder due today in its DB)\n');
@@ -5510,7 +5602,12 @@ async function main() {
         await force(hookInput, { stopLlm: process.argv.includes('--stop-llm') });
         // After the handoff has read the full transcript. Under the launcher the
         // next prompt trims, so that cut is the one that reopens the session.
-        if (!process.env.SECRETARY_LAUNCHER_PID) trimIfOverLimit(hookInput);
+        // Only from a hook: `force` run by hand or as a tool is inside a turn still being written.
+        if (hookInput.hook_event_name && !process.env.SECRETARY_LAUNCHER_PID) trimIfOverLimit(hookInput);
+        if (hookInput.hook_event_name === 'Stop') {
+          const reopened = runPendingReopen(hookInput);
+          if (reopened) process.stdout.write(JSON.stringify({ systemMessage: reopened }));
+        }
         break;
       case 'inject': await inject(hookInput); break;
       case 'recall': await recall(hookInput); break;

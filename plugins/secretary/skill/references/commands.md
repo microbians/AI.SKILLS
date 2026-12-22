@@ -1,6 +1,6 @@
 # The Secretary — commands
 
-Run on the user's request; show the output as the reply unless a line says otherwise.
+Run on the user's request; show the output as the reply unless a line says otherwise. Each one is also a tool (table in `SKILL.md`): prefer the tool when the session has it.
 
 ## Slash commands
 
@@ -10,6 +10,7 @@ Run on the user's request; show the output as the reply unless a line says other
 - **`/secretary summary|resumen|diario [fecha]`** (or "qué hice esta semana", "diario del mes pasado"): run `node ~/.claude/the-secretary/summarize.mjs summary [fecha]` (the date words as given: `ayer`, `la semana pasada`, `en octubre`…; none = last 7 days) and show its output as is. No AI call: it reads the handoffs.
 - **`/secretary recall decisiones|reglas|pendiente|hecho`** (or "qué decidimos", "qué reglas hay", "qué queda pendiente"): run `echo '{"cwd":"'$(pwd)'"}' | node ~/.claude/the-secretary/summarize.mjs recall <filter>` and show its output as is. English works too: `decisions`, `rules`, `pending`, `done`.
 - **`/secretary note [--global] [--remind] [--image <file>] <text>`** / **`/secretary notes [id…]`** / **`/secretary forget <id…>`**: run `node ~/.claude/the-secretary/summarize.mjs note|notes|forget …` and show its output as is.
+- **`/secretary todo [show [--all | --list <name>] | add [--list <name>] "<task>"… | pending|doing|done <id…> | edit <id> "<text>" | move --list <name> <id…> | remove <id…>]`**: run `node ~/.claude/the-secretary/summarize.mjs todo …` and show its output as is. `add --note <id>…` turns saved notes into tasks.
 - **`/secretary export [file]`** / **`/secretary import <file>`**: run `node ~/.claude/the-secretary/summarize.mjs export [file]` (default `./secretary-notes.md`) or `node ~/.claude/the-secretary/summarize.mjs import <file>` and reply with its output line only.
 - **`/secretary send <project> <message>`** (or "avisa a <proyecto> de que…", "dile a <proyecto> que…", "tell <project> that…"): run `node ~/.claude/the-secretary/summarize.mjs send <project> "<message>"` with the message written self-contained (what was solved, where, what the other project must change). `<project>` is a folder name or path; no match lists the known projects — ask which. The message becomes a ⏰ reminder in that project, shown once. If the output lists open sessions there, also `SendMessage` each one the same message so it acts now — to the `ListAgents` row with that name AND that "started N ago" (`name [ref]`); names repeat across projects, so never by name alone. Reply with one line.
 

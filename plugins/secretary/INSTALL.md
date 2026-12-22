@@ -8,6 +8,9 @@ If you prefer to install The Secretary manually instead of using `install.sh`, f
 mkdir -p ~/.claude/the-secretary/models
 
 cp src/summarize.mjs        ~/.claude/the-secretary/   # the engine: hooks, index, search, summaries
+cp src/todos.mjs            ~/.claude/the-secretary/   # to-do lists
+cp src/mcp.mjs              ~/.claude/the-secretary/   # MCP server: Secretary as tools for Claude
+cp src/search.mjs           ~/.claude/the-secretary/   # search helpers shared with CodeIndex
 cp src/embed.py             ~/.claude/the-secretary/   # embedding helper for the semantic index
 cp src/start-llm.sh         ~/.claude/the-secretary/   # local LLM server manager
 cp -n src/config.json       ~/.claude/the-secretary/   # -n: never overwrite your own config
@@ -77,6 +80,12 @@ python3 -m venv ~/.claude/the-secretary/venv
 ## 5. Add hooks to settings.json
 
 Merge the contents of [`hooks.json`](hooks.json) into the `"hooks"` object of `~/.claude/settings.json`, keeping any hooks you already have. `hooks.json` is the single source of truth: copy it instead of retyping it here, because a hand-written copy in this file once drifted and was missing three hooks.
+
+Register the tools (once per account; with `CLAUDE_CONFIG_DIR=<folder>` in front for another one) and add `"mcp__secretary"` to `permissions.allow` so they do not ask:
+
+```bash
+claude mcp add --scope user secretary -- node ~/.claude/the-secretary/mcp.mjs
+```
 
 Then set the contents of [`statusline.json`](statusline.json) as the `"statusLine"` key of the same file. It shows the Secretary face, the context bar against the clear limit (`56K/500K`), model and effort, cost, 5 h / 7 d plan usage, prompt-cache minutes left and the account, plus Secretary's notices for a few seconds. Claude Code has one status line: if you already use your own, keep it and call `summarize.mjs handoff-status` from it (it reads the status line JSON on stdin and prints one line).
 

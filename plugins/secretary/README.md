@@ -57,6 +57,27 @@ Anything the user asks to keep is written as one item into the current session's
 
 Because everything lands in the same index, an item is found by searching for what it says — not by knowing which category it was filed under.
 
+### To-do lists
+
+Named lists of tasks, stored in the project's DB apart from the notes. A list always shows what is left next to what is done:
+
+```
+### Release 2.0 — 1/3 hechas
+**Falta**
+- [~] [2] Notarize the DMG
+- [ ] [4] Upload the video
+**Hecho**
+- [x] [1] Build the DMG _(22 dic)_
+```
+
+`[ ]` pending, `[~]` in progress, `[x]` done. Ask for it in the chat ("add to the release list…", "what is left of the release?") and Claude uses the `todo_*` tools. Session start names the lists with something left and shows their tasks, with the last 5 done of each; a finished list stays under `todo show --all`. `todo add --note <id>` turns a saved note into a task.
+
+### Tools for Claude (MCP server)
+
+`install.sh` registers `mcp.mjs` as the MCP server `secretary` (user scope, in every account that shares `settings.json`), so Claude can do by itself anything Secretary does: `todo_list`, `todo_add`, `todo_from_notes`, `todo_status`, `todo_edit`, `todo_move`, `todo_remove`, `note_add`, `note_list`, `note_forget`, `notes_export`, `notes_import`, `search`, `recall`, `summary`, `status`, `index_rebuild`, `send_message`, `ai_backend`, `session_limit`, `session_handoff`, `session_reopen`. Each tool runs one `summarize.mjs` command in the session's project, so tools, hooks and commands share one implementation.
+
+`session_reopen` is `/clean`, `/trim` and `/secretary account` for Claude: it needs the `secretary` launcher and waits for the turn to end, because cutting the transcript mid-turn would lose the turn.
+
 
 ### Recall-on-demand (automatic)
 
@@ -483,14 +504,14 @@ The other chat commands:
 /secretary note <text>                 # save one item (--image <file>, --global, --remind)
 /secretary notes [id…]                 # saved items with their ids
 /secretary forget <id…>                # delete saved items by id
+/secretary todo [show|add|done|…]      # to-do lists (see To-do lists)
 /secretary export [file]               # saved items to Markdown (default ./secretary-notes.md)
 /secretary import <file>               # saved items from such a file, duplicates skipped
 /secretary send <project> <message>    # leave a message for another project
 ```
 
-**Notes Claude writes.** `note`, `notes` and `forget` are also for Claude: in a session without
-Claude Code's task tool it writes each pending item with `note` and drops it with `forget` when done.
-They land in the same index as "anota…", so the next session starts with whatever is still pending.
+**Notes Claude writes.** `note`, `notes` and `forget` are also for Claude. They land in the same index as
+"anota…", so the next session starts with them. Pending work goes in a to-do list instead.
 Ids: `12` is a project item, `g12` a global one.
 
 A note can be Markdown (`note -` reads it from stdin) and carry images: `--image <file>`, or the ones
@@ -561,6 +582,7 @@ so moving or copying the project takes its history with it.
 ├── .gitignore        ← "*": nothing here is ever committed
 ├── summaries.db
 │   ├── summaries     ← LLM summaries + saved items (notes, reminders)
+│   ├── todos         ← to-do lists: list, text, status, done_at
 │   ├── turns         ← FTS5: every user/assistant message, verbatim, in ≤800-char chunks
 │   ├── vturns        ← sqlite-vec: one 1024-d vector per chunk (rowid = turns.rowid)
 │   └── state         ← cursors: fts-line:<session> (index), offset:<session> (summarizer)
@@ -703,6 +725,7 @@ TheSecretary/
 
 | Version | Date | Change |
 |---|---|---|
+| 2.35.0 | 2026-12-22 | To-do lists: named lists in the project's DB (`todos` table) that keep what is done next to what is left; session start shows the unfinished ones; notes can be turned into tasks. Everything Secretary does is now a tool Claude can call, through an MCP server (`mcp.mjs`) that `install.sh` registers in each account. `reopen clean\|trim\|account` runs at the end of the turn. "Anota en la lista de tareas…" is no longer saved as a note |
 | 2.34.0 | 2026-12-22 | Claude can take notes: `note [--global] [--remind] [--image <file>] <text>`, `notes` and `forget <id…>` write to, list and delete from the index the user's "anota…" uses. The skill and the CLAUDE.md section make it the task list of a session with no TaskCreate. Before, only a phrase typed by the user could save an item. Items can be Markdown and carry images, also the ones pasted next to "anota…"; lists, export/import and project renames keep them. An item is a duplicate only when the whole text matches: before, one that contained another, or was contained in it, was dropped |
 | 2.33.1 | 2026-12-18 | Status line: finished shells no longer show. A command's output file stays after it ends, so a row now needs a process holding the file open (`lsof`); files closed by `[exited with code N]` or `[killed]` are skipped without asking |
 | 2.33.0 | 2026-12-18 | Status line: each shell command still running gets a row under it — its description and the last line it printed — read from Claude Code's task output files; the row goes when the command ends |

@@ -46,10 +46,27 @@ HOOK_MATCH="summarize\|start-llm"
 # Match patterns for identifying our sections in CLAUDE.md (legacy + current names)
 SNIPPET_MATCH="ClaudeSumarizer\|The Secretary\|Memory / notes / reminders"
 
+# The MCP server is registered per account (.claude.json), hooks per settings.json: every
+# account folder whose settings.json is ours gets it. Runs `claude mcp …` once in each.
+for_each_account() {
+  env -u CLAUDE_CONFIG_DIR claude "$@" </dev/null >/dev/null 2>&1 || return 1
+  local dir
+  for dir in "$HOME"/.*/; do
+    dir="${dir%/}"
+    if [ -f "$dir/.claude.json" ] && [ "$dir/settings.json" -ef "$SETTINGS" ]; then
+      CLAUDE_CONFIG_DIR="$dir" claude "$@" </dev/null >/dev/null 2>&1 || return 1
+    fi
+  done
+}
+
 # ─── UNINSTALL ───────────────────────────────────────────────────
 
 if [ "$1" = "--uninstall" ]; then
   echo "Uninstalling The Secretary..."
+
+  if command -v claude &>/dev/null; then
+    for_each_account mcp remove --scope user secretary && info "Tools (MCP server) unregistered" || warn "Could not unregister the MCP server — run: claude mcp remove --scope user secretary"
+  fi
 
   # Stop LLM server (try both current and legacy locations)
   for d in "$DEST" "$LEGACY_DEST"; do
@@ -76,7 +93,7 @@ if [ "$1" = "--uninstall" ]; then
       if (s.statusLine?.command?.includes('summarize')) delete s.statusLine;
       // Remove permissions
       if (s.permissions?.allow) {
-        s.permissions.allow = s.permissions.allow.filter(p => !p.includes('summarize') && !p.includes('start-llm'));
+        s.permissions.allow = s.permissions.allow.filter(p => !p.includes('summarize') && !p.includes('start-llm') && p !== 'mcp__secretary');
       }
       fs.writeFileSync('$SETTINGS', JSON.stringify(s, null, 2) + '\n');
     " 2>/dev/null && info "Hooks removed from settings.json" || warn "Could not clean settings.json — remove hooks manually"
@@ -177,6 +194,8 @@ mkdir -p "$DEST/models"
 # 2. Copy source files
 info "Copying source files..."
 cp "$SCRIPT_DIR/src/summarize.mjs" "$DEST/"
+cp "$SCRIPT_DIR/src/todos.mjs" "$DEST/"
+cp "$SCRIPT_DIR/src/mcp.mjs" "$DEST/"
 cp "$SCRIPT_DIR/src/embed.py" "$DEST/"
 cp "$SCRIPT_DIR/src/start-llm.sh" "$DEST/"
 # config.json holds the user's choices (provider, model, thresholds): only a
@@ -281,7 +300,8 @@ node -e "
 
   const perms = [
     'Bash(node ~/.claude/the-secretary/summarize.mjs*)',
-    'Bash(bash ~/.claude/the-secretary/start-llm.sh*)'
+    'Bash(bash ~/.claude/the-secretary/start-llm.sh*)',
+    'mcp__secretary'
   ];
 
   for (const perm of perms) {
@@ -294,6 +314,18 @@ node -e "
 " || error "Failed to merge hooks into settings.json"
 
 info "Hooks and permissions configured."
+
+# 5b. Register the tools (MCP server)
+if command -v claude &>/dev/null; then
+  for_each_account mcp remove --scope user secretary || true # absent on a first install
+  if for_each_account mcp add --scope user secretary -- node "$DEST/mcp.mjs"; then
+    info "Tools registered (MCP server \"secretary\"); open sessions see them after a restart"
+  else
+    warn "Could not register the tools — run: claude mcp add --scope user secretary -- node $DEST/mcp.mjs"
+  fi
+else
+  warn "claude not found in PATH — register the tools with: claude mcp add --scope user secretary -- node $DEST/mcp.mjs"
+fi
 
 # 6. Inject CLAUDE.md snippet
 SNIPPET="$SCRIPT_DIR/src/claude-md-snippet.md"
