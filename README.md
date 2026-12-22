@@ -695,6 +695,7 @@ Or use the [boilerplate](#boilerplate) to get everything set up at once.
 
 | Date       | Change                                                                                      |
 |------------|---------------------------------------------------------------------------------------------|
+| 2026-12-22 | TheSecretary v2.34.0: Claude can take notes — `note` (Markdown, images), `notes` and `forget <id>` on the same index; in a session with no task tool they are the task list |
 | 2026-12-18 | TheSecretary v2.33.1: finished shells no longer stay in the status line — a row shows only while a process holds the command's output file open |
 | 2026-12-18 | TheSecretary v2.33.0: each shell command still running gets a row under the status line, with its description and the last line it printed |
 | 2026-12-18 | CLAUDE.Global v1.7.0: written telegraphically — the same rules, banned phrases and commands with the explanations and repeats cut, grouped by topic (Language, Obey, Output, Investigate, Design, Editing, Shell & tools, Files, Servers, Ship) and one "Skills to load first" list; 18 KB → 14.5 KB. The secretary, secure-coding and gfx-perf snippets match their sections |

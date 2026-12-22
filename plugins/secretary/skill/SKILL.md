@@ -1,15 +1,15 @@
 ---
 name: secretary
-description: Project memory (notes, reminders, past sessions) kept by The Secretary in SQLite. Use for anything to remember, forget or recall ("recuerda que…", "anota…", "avísame…", "olvida…", "¿te acuerdas…?", "qué recuerdas", "remember…", "remind me…") and for /secretary commands.
+description: Project memory (notes, reminders, past sessions) kept by The Secretary in SQLite. Use for anything to remember, forget or recall ("recuerda que…", "anota…", "avísame…", "olvida…", "¿te acuerdas…?", "qué recuerdas", "remember…", "remind me…"), to write down pending tasks when the session has no TaskCreate, and for /secretary commands.
 argument-hint: "[ai [local | apple | claude [model] [--account <name | email | folder>]] | account <name | email | folder> | trim]"
-version: 2.33.1
-updated: 2026-12-18
+version: 2.34.0
+updated: 2026-12-22
 license: MIT
 ---
 
 # The Secretary
 
-Background hooks index every turn verbatim and every tool call as an event, save what the user asks to save, write one handoff per session with a model, and inject context at session start. Claude does not run it by hand; it follows these rules.
+Background hooks index every turn verbatim and every tool call as an event, save what the user asks to save, write one handoff per session with a model, and inject context at session start. Claude does not run the hooks by hand; it follows these rules and writes its own notes with `note`.
 
 **One flat index, no memory types.** A fact, a note and a reminder are each one row in the same index, stored under the `session_id` that created it, like an automatic summary.
 
@@ -27,6 +27,29 @@ Background hooks index every turn verbatim and every tool call as an event, save
 - **"qué recuerdas", "muestra mis notas"** → run `echo '{"cwd":"'$(pwd)'"}' | node ~/.claude/the-secretary/summarize.mjs recall` and show its output.
 - **Every other `/secretary …` command** (`ai`, `limit`, `status`, `summary`, `recall <filter>`, `export`, `import`, `send`) and its natural-language forms → `references/commands.md`.
 - **Searching the memory** (`summarize.mjs search "query"`, what `[said]`, `[cache]`, `[said~]` prove, date words, screenshots, scope, renamed projects) → `references/search.md` before answering from a search.
+
+## Notes Claude writes
+
+Run in the project folder; same index as the user's "anota…", shown at every session start.
+
+```bash
+node ~/.claude/the-secretary/summarize.mjs note "<text>"     # prints its [id]; --global: every project; --remind: due on the date the first line names
+node ~/.claude/the-secretary/summarize.mjs note --image <file> - <<'EOF'   # Markdown from stdin; --image repeatable (png, jpg, gif, webp)
+<title line>
+
+<Markdown body>
+EOF
+node ~/.claude/the-secretary/summarize.mjs notes [id…]       # saved items, whole, with their [id]
+node ~/.claude/the-secretary/summarize.mjs forget <id…>      # delete by id (`12` project, `g12` global)
+```
+
+- **No TaskCreate in the session → this is the task list**: one `note` per pending item, `forget` its id when it is done and checked, `notes` before ending the turn. Never answer that there is no task or notes tool.
+- **TaskCreate available** → use it for the session's steps; `note` only what must outlive the session.
+- Text self-contained: what, where (file, project), why it is pending. No "esto", "lo de antes". No secrets.
+- **Markdown only when it helps** (steps, code, a table): first line = title, readable alone; session start shows the body up to 600 characters.
+- **Image** the note depends on → `--image` with its path (a pasted one: the `[Image: source: …]` path). It is copied to `the-secretary/images/`; the note carries `[imagen: <path>]` → open it with Read when working on that note.
+- `forget` only items Claude wrote or the user says are done; never clear the user's own on its own judgement.
+- The user's own "anota…", "recuerda que…" is saved by the hook, with the images pasted in that message: do not `note` it again.
 
 ## Triggers (detected by hooks — Claude does not invoke these)
 

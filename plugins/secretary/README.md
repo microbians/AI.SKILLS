@@ -480,10 +480,23 @@ The other chat commands:
 /clean                                 # reopen the session cut to the last half of the limit
 /secretary summary [fecha]             # what was done each day (also: resumen, diario); default last 7 days
 /secretary recall decisiones           # also: reglas, pendiente, hecho (decisions, rules, pending, done)
+/secretary note <text>                 # save one item (--image <file>, --global, --remind)
+/secretary notes [id…]                 # saved items with their ids
+/secretary forget <id…>                # delete saved items by id
 /secretary export [file]               # saved items to Markdown (default ./secretary-notes.md)
 /secretary import <file>               # saved items from such a file, duplicates skipped
 /secretary send <project> <message>    # leave a message for another project
 ```
+
+**Notes Claude writes.** `note`, `notes` and `forget` are also for Claude: in a session without
+Claude Code's task tool it writes each pending item with `note` and drops it with `forget` when done.
+They land in the same index as "anota…", so the next session starts with whatever is still pending.
+Ids: `12` is a project item, `g12` a global one.
+
+A note can be Markdown (`note -` reads it from stdin) and carry images: `--image <file>`, or the ones
+pasted in the same message as "anota…". They are copied to `the-secretary/images/` and the note names them as
+`[imagen: <path>]`. `forget` leaves the picture there: a conversation turn may name the same file. Session
+start shows the first line and up to 600 characters of the body; `notes <id>` prints it whole.
 
 **Messages between projects.** `send` saves the message as a reminder due today
 (`📨 De <this project>: …`) in the target project's own DB. The target is a path or a folder name,
@@ -495,8 +508,8 @@ deletes it, so a later session start or `/clear` does not repeat it.
 
 `summary` reads the "What was accomplished" of each handoff, grouped by day; `recall <filter>`
 gathers one handoff section (Decisions made, Don't break, Open questions + Next step, What was
-accomplished) across the last 10 handoffs. Neither calls an AI. `export` writes one `- ` line
-per item with its dates in an HTML comment (`<!-- created: …; remind: …; expires: …; global -->`),
+accomplished) across the last 10 handoffs. Neither calls an AI. `export` writes one `- ` entry
+per item, its other lines indented, with its dates in an HTML comment (`<!-- created: …; remind: …; expires: …; global -->`),
 which `import` reads back.
 
 **Dated items.** A reminder ("avísame el lunes que hay deploy", "recuérdame mañana…", "remind me
@@ -690,6 +703,7 @@ TheSecretary/
 
 | Version | Date | Change |
 |---|---|---|
+| 2.34.0 | 2026-12-22 | Claude can take notes: `note [--global] [--remind] [--image <file>] <text>`, `notes` and `forget <id…>` write to, list and delete from the index the user's "anota…" uses. The skill and the CLAUDE.md section make it the task list of a session with no TaskCreate. Before, only a phrase typed by the user could save an item. Items can be Markdown and carry images, also the ones pasted next to "anota…"; lists, export/import and project renames keep them. An item is a duplicate only when the whole text matches: before, one that contained another, or was contained in it, was dropped |
 | 2.33.1 | 2026-12-18 | Status line: finished shells no longer show. A command's output file stays after it ends, so a row now needs a process holding the file open (`lsof`); files closed by `[exited with code N]` or `[killed]` are skipped without asking |
 | 2.33.0 | 2026-12-18 | Status line: each shell command still running gets a row under it — its description and the last line it printed — read from Claude Code's task output files; the row goes when the command ends |
 | 2.32.0 | 2026-12-18 | No summary every 15 tool calls: the PostToolUse hook only indexes, with no model. Each tool call becomes an `event` row in the index (`[Edit] path`, `[Bash] $ command — description` with its last output line or `ERROR: …`), searchable like the turns and tagged `[event]`; a call and its result read by different hook runs are paired through `event-pending:<session>`. The handoff at Stop is the one summary per session. Search splits a term at punctuation (`install.sh`, `check-versions` were glued into one word and never matched). Skill: a shorter description, the `/secretary` commands and the search guide in `skill/references/`; `install.sh` copies the whole skill folder. `summarize_every_n` and `min_new_chars` are gone |

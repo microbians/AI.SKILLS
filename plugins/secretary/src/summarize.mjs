@@ -495,6 +495,8 @@ function adoptRenamedProject(db, root) {
         db.prepare(`UPDATE main.turns SET ${rewrite}`).run(...args);
         db.prepare(`UPDATE main.turns SET body = replace(body, ?, ?) WHERE instr(body, ?) > 0`)
           .run(`[imagen: ${old}/`, `[imagen: ${root}/`, `[imagen: ${old}/`);
+        db.prepare(`UPDATE main.summaries SET summary = replace(summary, ?, ?) WHERE instr(summary, ?) > 0`)
+          .run(`[imagen: ${old}/`, `[imagen: ${root}/`, `[imagen: ${old}/`);
       }
       db.prepare(`INSERT OR REPLACE INTO main.state (key, value, updated_at) VALUES (?, ?, datetime('now'))`)
         .run(RENAME_NOTICE_KEY, JSON.stringify(oldRoots));
@@ -1691,12 +1693,12 @@ function chunkText(text, max = TURN_CHUNK_CHARS) {
   return chunks;
 }
 
-/** Persist base64 images next to the DB, named by content hash. Returns their paths. */
-function saveTurnImages(images, cwd) {
+/** Persist base64 images next to the DB, named by content hash. Returns the `[imagen: <path>]` line of each, for the turn or saved item that carries them. */
+function saveImages(images, cwd) {
   if (!images?.length) return [];
   const root = resolveProjectRoot(cwd);
   const dir = join(root ? ensureProjectDataDir(root) : SECRETARY_DIR, 'images');
-  const paths = [];
+  const lines = [];
   for (const src of images) {
     try {
       mkdirSync(dir, { recursive: true });
@@ -1704,10 +1706,10 @@ function saveTurnImages(images, cwd) {
       const ext = (src.media_type || 'image/png').split('/')[1].replace('jpeg', 'jpg');
       const file = join(dir, `${createHash('sha1').update(buf).digest('hex').slice(0, 16)}.${ext}`);
       if (!existsSync(file)) writeFileSync(file, buf);
-      paths.push(file);
+      lines.push(`[imagen: ${file}]`);
     } catch { /* one bad image must not drop the turn */ }
   }
-  return paths;
+  return lines;
 }
 
 /**
@@ -1762,7 +1764,7 @@ function indexTranscript(db, transcriptPath, { session_id, cwd }) {
     let rows = 0;
     db.transaction(() => {
       for (const m of talk) {
-        const images = saveTurnImages(m.images, cwd).map(p => `[imagen: ${p}]`);
+        const images = saveImages(m.images, cwd);
         const body = [m.text, ...images].join('\n').trim();
         for (const chunk of chunkText(body)) {
           insert.run(chunk, m.role, session_id, cwd || '', m.ts || now);
@@ -2191,11 +2193,11 @@ async function processSecretaryOrders(messages, db, cwd, sessionId) {
     if (m.role !== 'user') continue;
     const lines = m.text.split('\n');
     for (const line of lines) {
-      const trimmed = line.trim();
+      const trimmed = line.replace(/\[Image #\d+\]/g, '').trim();
       if (trimmed.length < 5 || trimmed.length > 500) continue;
       if (isToolOutputLine(trimmed)) continue;
       if (ORDER_PREFILTER.test(trimmed)) {
-        candidateLines.push(trimmed);
+        candidateLines.push({ line: trimmed, images: m.images });
       }
     }
   }
@@ -2206,7 +2208,7 @@ async function processSecretaryOrders(messages, db, cwd, sessionId) {
   // Collect LLM-dependent actions to launch in background
   const bgActions = [];
 
-  for (const line of candidateLines) {
+  for (const { line, images } of candidateLines) {
     const classification = classifyIntentRegex(line);
 
     if (classification.intent === 'NONE') continue;
@@ -2218,7 +2220,7 @@ async function processSecretaryOrders(messages, db, cwd, sessionId) {
       // Saved at once, verbatim; made self-contained in the background
       case 'SAVE': {
         const content = classification.content || line;
-        const id = await actionSave(content, db, effectiveCwd, sessionId, { remind: classification.remind });
+        const id = await actionSave([content, ...saveImages(images, effectiveCwd)].join('\n'), db, effectiveCwd, sessionId, { remind: classification.remind });
         if (id) bgActions.push({ intent: 'SAVE', id, global: effectiveCwd === '__global__', content, context: messagesToText(messages, 4000) });
         break;
       }
@@ -2303,7 +2305,7 @@ WORD: "${vague}" →`;
   }
   rewritten += content.slice(from);
   if (rewritten === content) return;
-  db.prepare(`UPDATE ${itemTable(db, global)} SET summary = ? WHERE id = ?`).run(rewritten, id);
+  db.prepare(`UPDATE ${itemTable(db, global)} SET summary = replace(summary, ?, ?) WHERE id = ?`).run(content, rewritten, id);
   process.stderr.write(`[secretary] ✏️ Self-contained: "${rewritten.slice(0, 80)}"\n`);
 }
 
@@ -2312,11 +2314,23 @@ const itemDateLabel = (day) => new Date(`${day}T12:00:00`).toLocaleDateString('e
 // ' ⏰ 3 nov ⌛ hasta 7 nov' for the dates a saved item carries.
 const itemDatesLabel = (e) => `${e.remind_at ? ` ⏰ ${itemDateLabel(e.remind_at)}` : ''}${e.expires_at ? ` ⌛ hasta ${itemDateLabel(e.expires_at)}` : ''}`;
 
+// A saved item as one Markdown list entry: `suffix` closes its first line, the
+// lines below (Markdown body, images) are indented so they stay inside the entry.
+// `maxBody` cuts a long body and names the command that prints it whole.
+function itemEntry(e, suffix = '', maxBody = Infinity) {
+  const [first, ...rest] = e.summary.split('\n');
+  let body = rest.join('\n');
+  if (body.length > maxBody) body = `${body.slice(0, maxBody)}…\n(whole item: \`summarize.mjs notes ${itemId(e)}\`)`;
+  return `- ${first}${suffix}${body ? `\n${body}`.replace(/\n/g, '\n  ') : ''}\n`;
+}
+
 const localDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 // The dates a saved item carries: "hasta el viernes" / "until friday" is its
-// last day; a reminder ("avísame el lunes…") is due on the date it names.
-function itemDates(content, remind) {
+// last day; a reminder ("avísame el lunes…") is due on the date it names. Only the
+// first line counts: a date in the body of a Markdown note must not expire it.
+function itemDates(text, remind) {
+  const content = text.split('\n')[0];
   const until = content.match(/\b(?:hasta|until|till)\s+(.+)/i);
   const end = until && parseDateRange(until[1], new Date(), { future: true });
   // The date must follow "hasta" right away, an article aside ("hasta el 15/11").
@@ -2326,6 +2340,8 @@ function itemDates(content, remind) {
   return { remindAt: due ? localDay(due.from) : null, expiresAt: expires ? localDay(expires.from) : null };
 }
 
+const sameText = (s) => s.toLowerCase().replace(/\s+/g, ' ').trim();
+
 // One saved item (message_count = 0) under the session that wrote it. Skipped
 // when an item with the same text is already there. Returns the new row id, or
 // null when skipped.
@@ -2333,10 +2349,8 @@ function insertItem(db, { content, cwd, sessionId, remindAt = null, expiresAt = 
   const existing = db.prepare(`
     SELECT summary FROM all_items
     WHERE ${SAVED_ITEMS}
-  `).all().map(r => r.summary.toLowerCase());
-
-  const normalized = content.toLowerCase();
-  if (existing.some(e => e.includes(normalized) || normalized.includes(e))) return null;
+  `).all().map(r => sameText(r.summary));
+  if (existing.includes(sameText(content))) return null;
 
   const chunkRow = db.prepare('SELECT MAX(chunk_index) as max_idx FROM all_items WHERE session_id = ?').get(sessionId);
   const chunkIndex = (chunkRow?.max_idx ?? -1) + 1;
@@ -2371,7 +2385,7 @@ async function actionForget(content, db, cwd, llmAvailable) {
 // project and the global DB, where numeric ids may collide, so the LLM is
 // shown positional ids (1..N) that map back to the entry list.
 async function matchItemsForDeletion(userRequest, entries, category, llmAvailable) {
-  const entriesList = entries.map((e, i) => `[ID:${i + 1}] ${e.summary}`).join('\n');
+  const entriesList = entries.map((e, i) => `[ID:${i + 1}] ${e.summary.replace(/\s+/g, ' ').slice(0, 500)}`).join('\n');
 
   let matched = [];
 
@@ -2853,6 +2867,9 @@ ${text}`;
   process.exit(0);
 }
 
+// Every saved item enters every session: past this, a long body is read on demand.
+const RESTORE_ITEM_BODY_CHARS = 600;
+
 async function restore(hookInput) {
   const { session_id, cwd, transcript_path, source } = hookInput;
 
@@ -2888,7 +2905,7 @@ async function restore(hookInput) {
     // Saved items: every one in this project's database (shared by the projects
     // linked to it) plus the '__global__' ones. See SAVED_ITEMS.
     const savedItems = cwd ? db.prepare(`
-      SELECT summary, created_at, remind_at, expires_at FROM all_items
+      SELECT id, src, summary, created_at, remind_at, expires_at FROM all_items
       WHERE ${SAVED_ITEMS}
       ORDER BY created_at ASC
     `).all() : [];
@@ -2935,7 +2952,7 @@ async function restore(hookInput) {
     const dueItems = savedItems.filter((e) => e.remind_at && e.remind_at <= today);
     if (dueItems.length > 0) {
       output += `## ⏰ Avisos pendientes\n\n_Díselos al usuario en tu primera respuesta, una línea cada uno._\n\n`;
-      for (const e of dueItems) output += `- ${e.summary} _(${itemDateLabel(e.remind_at)})_\n`;
+      for (const e of dueItems) output += itemEntry(e, ` _(${itemDateLabel(e.remind_at)})_`);
       output += '\n';
       deleteDeliveredMessages(db, tree);
     }
@@ -3102,7 +3119,7 @@ async function restore(hookInput) {
       output += `\n## Saved items (NEVER ignore these)\n`;
       for (const e of savedItems) {
         const date = e.created_at ? new Date(e.created_at + 'Z').toLocaleDateString('es-ES', { day: 'numeric', month: 'short' }) : '';
-        output += `- ${e.summary}${date ? ` _(${date})_` : ''}${itemDatesLabel(e)}\n`;
+        output += itemEntry(e, `${date ? ` _(${date})_` : ''}${itemDatesLabel(e)}`, RESTORE_ITEM_BODY_CHARS);
       }
     }
 
@@ -3328,7 +3345,7 @@ async function recall(hookInput) {
       for (const e of entries) {
         const date = e.created_at ? new Date(e.created_at + 'Z').toLocaleDateString('es-ES', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
         const globalTag = e.project_dir === '__global__' ? ' [global]' : '';
-        output += `- ${e.summary}${date ? ` _(${date})_` : ''}${itemDatesLabel(e)}${globalTag}\n`;
+        output += itemEntry(e, `${date ? ` _(${date})_` : ''}${itemDatesLabel(e)}${globalTag}`);
       }
       output += '\n';
     }
@@ -5176,7 +5193,7 @@ function cmdSummary(args, cwd) {
 }
 
 // `export [file]`: the saved items of the project (and the global ones) as
-// Markdown, one `- ` line each with its dates in an HTML comment, so `import`
+// Markdown, one `- ` entry each (body lines indented) with its dates in an HTML comment, so `import`
 // reads them back. Default file: ./secretary-notes.md.
 function cmdExport(file, cwd) {
   const db = openDb(cwd);
@@ -5188,16 +5205,16 @@ function cmdExport(file, cwd) {
       ORDER BY created_at
     `).all();
     const meta = (r) => [`created: ${r.created_at}`, r.remind_at && `remind: ${r.remind_at}`, r.expires_at && `expires: ${r.expires_at}`, r.project_dir === '__global__' && 'global'].filter(Boolean).join('; ');
-    const body = rows.map((r) => `- ${r.summary.replace(/\s+/g, ' ').trim()} <!-- ${meta(r)} -->`).join('\n');
+    const body = rows.map((r) => itemEntry(r, ` <!-- ${meta(r)} -->`)).join('');
     const path = file || join(cwd, 'secretary-notes.md');
-    writeFileSync(path, `# The Secretary — saved items (${basename(resolveProjectRoot(cwd) || cwd)})\n\n${body}\n`);
+    writeFileSync(path, `# The Secretary — saved items (${basename(resolveProjectRoot(cwd) || cwd)})\n\n${body}`);
     process.stdout.write(`Exported ${rows.length} item(s) to ${path}\n`);
   } finally {
     db.close();
   }
 }
 
-// `import <file>`: adds the `- ` lines of a Markdown file as saved items of
+// `import <file>`: adds the `- ` entries of a Markdown file (indented lines are the entry's body) as saved items of
 // this project (`global` in the comment: global), skipping ones already there.
 function cmdImport(file, cwd, sessionId) {
   if (!file || !existsSync(file)) { process.stdout.write(`No file to import: ${file || '(none given)'}\n`); process.exitCode = 1; return; }
@@ -5205,17 +5222,95 @@ function cmdImport(file, cwd, sessionId) {
   if (!db) { process.stdout.write('No database available.\n'); return; }
   try {
     let added = 0, skipped = 0;
+    const entries = [];
+    let entry = null;
     for (const line of readFileSync(file, 'utf-8').split('\n')) {
-      const m = line.match(/^\s*[-*]\s+(.+?)\s*(?:<!--(.*?)-->)?\s*$/);
-      if (!m) continue;
-      const meta = Object.fromEntries((m[2] || '').split(';').map((p) => p.trim().split(/:\s*/)).filter((p) => p[0]).map(([k, ...v]) => [k, v.join(':') || true]));
+      const m = line.match(/^[-*]\s+(.+?)\s*(?:<!--(.*?)-->)?\s*$/);
+      if (m) entries.push(entry = { first: m[1], comment: m[2], body: '' });
+      else if (entry && (!line.trim() || line.startsWith('  '))) entry.body += `\n${line.slice(2)}`;
+      else entry = null;
+    }
+    for (const { first, comment, body } of entries) {
+      const meta = Object.fromEntries((comment || '').split(';').map((p) => p.trim().split(/:\s*/)).filter((p) => p[0]).map(([k, ...v]) => [k, v.join(':') || true]));
       const ok = insertItem(db, {
-        content: m[1], cwd: meta.global ? '__global__' : cwd, sessionId: sessionId || 'import',
+        content: `${first}${body.trimEnd()}`, cwd: meta.global ? '__global__' : cwd, sessionId: sessionId || 'import',
         remindAt: meta.remind || null, expiresAt: meta.expires || null, createdAt: meta.created || null,
       });
       ok ? added++ : skipped++;
     }
     process.stdout.write(`Imported ${added} item(s); ${skipped} already there\n`);
+  } finally {
+    db.close();
+  }
+}
+
+// ── NOTES ── the same index the user's "anota…" writes to, open to Claude: with
+// no task tool in the session, this is where pending work is written down.
+
+// `g12` = row 12 of the global DB, `12` = row 12 of the project's: ids of the two collide.
+const itemId = (e) => `${e.src === 'g' ? 'g' : ''}${e.id}`;
+
+const IMAGE_TYPES = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' };
+
+// `note [--global] [--remind] [--image <file>]… <text | ->`: saves one item, Markdown
+// kept as written; `-` reads the text from stdin. `--remind` makes it due on the date
+// its first line names. Each image is copied next to the DB: the original may be a temp file.
+async function cmdNote(args, cwd, sessionId) {
+  const flags = new Set(), files = [], words = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--image') files.push(args[++i] || '');
+    else if (args[i] === '--global' || args[i] === '--remind') flags.add(args[i]);
+    else words.push(args[i]);
+  }
+  const text = (words.length === 1 && words[0] === '-' ? readFileSync(0, 'utf-8') : words.join(' ')).trim();
+  if (!text) { process.stdout.write('Usage: summarize.mjs note [--global] [--remind] [--image <file>]… <text | ->\n'); process.exitCode = 1; return; }
+  const typeOf = (f) => IMAGE_TYPES[f.split('.').pop().toLowerCase()];
+  const bad = files.find((f) => !typeOf(f) || !existsSync(f));
+  if (bad !== undefined) { process.stdout.write(`Not saved: no such image (png, jpg, gif, webp): ${bad || '(none given)'}\n`); process.exitCode = 1; return; }
+  const db = openDb(cwd);
+  if (!db) { process.stdout.write('No database available.\n'); process.exitCode = 1; return; }
+  try {
+    const global = flags.has('--global');
+    const owner = global ? '__global__' : cwd;
+    const images = saveImages(files.map((f) => ({ data: readFileSync(f).toString('base64'), media_type: typeOf(f) })), owner);
+    if (images.length !== files.length) { process.stdout.write('Not saved: an image could not be copied\n'); process.exitCode = 1; return; }
+    const content = [text, ...images].join('\n');
+    const id = await actionSave(content, db, owner, sessionId || 'note', { remind: flags.has('--remind') });
+    if (!id) { process.stdout.write('Not saved: an item with this text is already there (see `notes`)\n'); return; }
+    const src = itemTable(db, global) === 'g.summaries' ? 'g' : 'p';
+    const saved = db.prepare('SELECT id, src, remind_at, expires_at FROM all_items WHERE id = ? AND src = ?').get(id, src);
+    process.stdout.write(`Saved [${itemId(saved)}] ${content}${itemDatesLabel(saved)}\n`);
+  } finally {
+    db.close();
+  }
+}
+
+// `notes [id…]`: the saved items (all, or those) with the id `forget` takes.
+function cmdNotes(ids, cwd) {
+  const db = openDb(cwd);
+  if (!db) { process.stdout.write('No database available.\n'); process.exitCode = 1; return; }
+  try {
+    const items = db.prepare(`SELECT id, src, summary, remind_at, expires_at FROM all_items WHERE ${SAVED_ITEMS} ORDER BY created_at, id`).all()
+      .filter((e) => !ids.length || ids.includes(itemId(e)));
+    process.stdout.write(items.map((e) => itemEntry({ ...e, summary: `[${itemId(e)}] ${e.summary}` }, itemDatesLabel(e))).join('') || 'No saved items.\n');
+  } finally {
+    db.close();
+  }
+}
+
+// `forget <id…>`: deletes those items by exact id; an unknown id deletes nothing.
+function cmdForget(ids, cwd) {
+  if (!ids.length) { process.stdout.write('Usage: summarize.mjs forget <id…> (ids from `notes`)\n'); process.exitCode = 1; return; }
+  const db = openDb(cwd);
+  if (!db) { process.stdout.write('No database available.\n'); process.exitCode = 1; return; }
+  try {
+    const items = new Map(db.prepare(`SELECT id, src, summary FROM all_items WHERE ${SAVED_ITEMS}`).all().map((e) => [itemId(e), e]));
+    for (const id of ids) {
+      const item = items.get(id);
+      if (!item) { process.stdout.write(`No saved item [${id}]\n`); process.exitCode = 1; continue; }
+      db.prepare(`DELETE FROM ${itemTable(db, item.src === 'g')} WHERE id = ?`).run(item.id);
+      process.stdout.write(`Deleted [${id}] ${item.summary}\n`);
+    }
   } finally {
     db.close();
   }
@@ -5330,6 +5425,9 @@ async function main() {
   if (['summary', 'resumen', 'diario'].includes(command)) { cmdSummary(process.argv.slice(3), process.cwd()); return; }
   if (command === 'export') { cmdExport(process.argv[3], process.cwd()); return; }
   if (command === 'import') { cmdImport(process.argv[3], process.cwd(), sessionId); return; }
+  if (command === 'note') { await cmdNote(process.argv.slice(3), process.cwd(), sessionId); return; }
+  if (command === 'notes') { cmdNotes(process.argv.slice(3), process.cwd()); return; }
+  if (command === 'forget') { cmdForget(process.argv.slice(3), process.cwd()); return; }
   if (command === 'send') { cmdSend(process.argv.slice(3), process.cwd()); return; }
 
   if (command === 'limit') {
@@ -5374,6 +5472,9 @@ async function main() {
     process.stderr.write('  status            Summarizing AI, databases, session limit and reminders at a glance\n');
     process.stderr.write('  summary [date]    What was done each day (also: resumen, diario); default the last 7 days\n');
     process.stderr.write('  recall [filter]   Filters: decisiones | reglas | pendiente | hecho (from the handoffs)\n');
+    process.stderr.write('  note <text | ->   Save one item, Markdown allowed (--image <file>, --global, --remind)\n');
+    process.stderr.write('  notes [id…]       Saved items with their ids\n');
+    process.stderr.write('  forget <id…>      Delete saved items by id\n');
     process.stderr.write('  export [file]     Saved items to Markdown (default ./secretary-notes.md)\n');
     process.stderr.write('  import <file>     Saved items from such a Markdown file\n');
     process.stderr.write('  send <project> <message>  Leave a message for another project (reminder due today in its DB)\n');
