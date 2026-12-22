@@ -695,6 +695,7 @@ Or use the [boilerplate](#boilerplate) to get everything set up at once.
 
 | Date       | Change                                                                                      |
 |------------|---------------------------------------------------------------------------------------------|
+| 2026-12-22 | CodeIndex v1.6.4: a session opened in the home folder no longer hangs indexing the whole account — the home folder, the disk's root and folders above home are skipped; one run per project, and one stuck for over 5 minutes is killed by the next; a dead run's progress bar no longer shows |
 | 2026-12-22 | TheSecretary v2.35.0: to-do lists — named, per project, what is done next to what is left, shown at session start — and everything Secretary does as tools Claude can call (MCP server `secretary`) |
 | 2026-12-22 | TheSecretary v2.34.0: Claude can take notes — `note` (Markdown, images), `notes` and `forget <id>` on the same index; in a session with no task tool they are the task list |
 | 2026-12-18 | TheSecretary v2.33.1: finished shells no longer stay in the status line — a row shows only while a process holds the command's output file open |

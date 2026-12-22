@@ -32,6 +32,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { execFileSync, execSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { homedir, tmpdir } from 'node:os';
 import { readFileSync, writeFileSync, statSync, existsSync, mkdirSync, unlinkSync, readdirSync } from 'node:fs';
 import { join, relative, resolve, dirname } from 'node:path';
 import { foldAccents, ftsPrefixQuery, editDistance } from './search.mjs';
@@ -593,8 +594,49 @@ function progressWriter() {
   };
 }
 
+// ─── One run per project, never on a folder of projects ──────────
+// The home folder, the disk's root or a folder above home holds projects rather than being one: walking it means
+// the whole account (Library, iCloud placeholders whose reads block), so such a run hung forever and every session
+// started there added one more. Never indexed.
+function isProjectFolder(root) {
+  const home = homedir();
+  return root !== '/' && root !== home && !home.startsWith(root + '/');
+}
+
+// codeindex-<project hash>.lock in the system's temp folder (never in the project, so never committed) =
+// { pid, started } while a run indexes. A second run of the same project leaves
+// it alone; one older than STALE_MS is taken as hung (a blocked read never returns, so it can't time itself out)
+// and is killed — only if that pid is still a codeindex process.
+const LOCK_PATH = join(tmpdir(), `codeindex-${createHash('sha1').update(ROOT).digest('hex').slice(0, 12)}.lock`);
+const STALE_MS = 5 * 60 * 1000;   // read.mjs drops a progress file this old
+function takeLock() {
+  try {
+    const { pid, started } = JSON.parse(readFileSync(LOCK_PATH, 'utf-8'));
+    let command = '';
+    try { command = execFileSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf-8' }); } catch { /* gone */ }
+    if (command.includes('codeindex')) {
+      if (Date.now() - started < STALE_MS) return false;
+      try { process.kill(pid, 'SIGKILL'); } catch { /* ended meanwhile */ }
+      try { unlinkSync(PROGRESS_PATH); } catch { /* never written */ }
+    }
+  } catch { /* no lock, or unreadable: free */ }
+  try { writeFileSync(LOCK_PATH, JSON.stringify({ pid: process.pid, started: Date.now() })); } catch { /* run unlocked */ }
+  process.on('exit', () => {
+    try { if (JSON.parse(readFileSync(LOCK_PATH, 'utf-8')).pid === process.pid) unlinkSync(LOCK_PATH); } catch { /* gone */ }
+  });
+  return true;
+}
+
 // ─── Incremental index ───────────────────────────────────────────
 function doIndex({ full = false, verbose = false } = {}) {
+  if (!isProjectFolder(ROOT)) {
+    console.log(`[CodeIndex] skipped: ${ROOT} is a folder of projects, not a project`);
+    process.exit(0);
+  }
+  if (!takeLock()) {
+    console.log('[CodeIndex] skipped: this project is already being indexed');
+    process.exit(0);
+  }
   requireCtags();
   ensureGitignored();
   const db = openDb();

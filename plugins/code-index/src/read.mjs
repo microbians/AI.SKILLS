@@ -4,7 +4,7 @@
 // every function returns null / [] when the project has no index, so a caller never
 // needs CodeIndex. The schema stays known here only, next to the code that writes it.
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, isAbsolute } from 'node:path';
 
 // (the nearest ancestor of dir, itself included, holding .claude/<file>)
@@ -20,11 +20,15 @@ function climb(dir, file) {
 }
 
 // A running index's progress — { phase: 'files' | 'links' | 'saving', done, total } —
-// or null: none running, or the run that wrote it is gone.
+// or null: none running, or the run that wrote it is gone. A pid alone is not proof: a killed run
+// leaves its file and macOS reuses pids, so a file not written for STALE_MS (the age at which the
+// next index kills a run, codeindex.mjs) is a dead run's too.
+const STALE_MS = 5 * 60 * 1000;
 export function indexProgress(dir) {
   const found = dir && climb(dir, 'codeindex.progress');
   if (!found) return null;
   try {
+    if (Date.now() - statSync(found.path).mtimeMs > STALE_MS) return null;
     const p = JSON.parse(readFileSync(found.path, 'utf-8'));
     process.kill(p.pid, 0);
     return p;

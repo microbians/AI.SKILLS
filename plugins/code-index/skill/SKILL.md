@@ -1,7 +1,7 @@
 ---
 name: code-index
 description: Per-project symbol index (SQLite + ctags). Use BEFORE Read/Grep or a search agent to find where a class or function is defined, who calls it, and how modules depend on each other.
-version: 1.6.3
+version: 1.6.4
 updated: 2026-12-18
 license: MIT
 metadata:
